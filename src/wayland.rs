@@ -3,11 +3,12 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
-use crate::providers::{Queries, Source};
+use crate::providers::{CLIPBOARD, Jobs, Source};
 use cairo::{Context, Format, ImageSurface};
-use calloop::{EventLoop, LoopHandle, channel};
+use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
+    adapters::{Error as AdapterError, richclip},
     palette::{Effect, Palette},
     render,
 };
@@ -59,7 +60,7 @@ pub fn run() -> Result<Effect> {
     layer.set_exclusive_zone(0);
     request_available_size(&layer);
 
-    let mut queries = Queries::default();
+    let mut queries = Jobs::default();
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -77,6 +78,7 @@ pub fn run() -> Result<Effect> {
         awaiting_frame: false,
         exit: None,
         input_error: None,
+        restore: None,
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -86,7 +88,7 @@ pub fn run() -> Result<Effect> {
         let ticket = overlay.palette.start_snapshot(source.id());
         events
             .handle()
-            .insert_source(queries.start(source), move |event, _, overlay| {
+            .insert_source(queries.snapshot(source), move |event, _, overlay| {
                 let result = match event {
                     channel::Event::Msg(result) => result,
                     channel::Event::Closed => source.unavailable(),
@@ -145,14 +147,67 @@ struct Overlay {
     opened: Instant,
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
+    restore: Option<(RegistrationToken, Jobs)>,
 }
 
 impl Overlay {
     fn apply(&mut self, effect: Effect) {
-        if !matches!(effect, Effect::Stay) {
-            self.exit.get_or_insert(effect);
+        match effect {
+            Effect::Stay => {}
+            Effect::Run {
+                provider: CLIPBOARD,
+                id,
+                action,
+            } if action == "restore" => {
+                self.restore_clipboard(id);
+            }
+            terminal => {
+                self.cancel_restore();
+                self.exit.get_or_insert(terminal);
+            }
         }
         self.dirty = true;
+    }
+
+    fn cancel_restore(&mut self) {
+        if let Some((source, job)) = self.restore.take() {
+            // Remove its completion first. A late reply cannot act on the next selection.
+            self.handle.remove(source);
+            drop(job);
+        }
+    }
+
+    fn restore_clipboard(&mut self, id: String) {
+        if self.restore.is_some() || self.exit.is_some() {
+            return;
+        }
+        let mut job = Jobs::default();
+        let mut outcome = Err(AdapterError::Unavailable);
+        match self
+            .handle
+            .insert_source(job.restore(id), move |event, _, overlay| {
+                match event {
+                    channel::Event::Msg(result) => outcome = result,
+                    // Each restore owns one sender, writes one result, and closes it.
+                    channel::Event::Closed => {
+                        overlay.restore.take();
+                        match outcome {
+                            Ok(()) => overlay.apply(Effect::Dismiss),
+                            Err(error) => {
+                                overlay
+                                    .palette
+                                    .report_action_error(richclip::restore_error(error));
+                                overlay.dirty = true;
+                            }
+                        }
+                    }
+                }
+            }) {
+            Ok(source) => self.restore = Some((source, job)),
+            Err(_) => self
+                .palette
+                .report_action_error("Could not confirm the clipboard restore."),
+        }
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {

@@ -62,3 +62,15 @@ fn dismissing_an_invocation_reaps_its_provider_command() {
         assert_eq!(worker.join().unwrap().unwrap_err(), CommandError::Cancelled);
     });
 }
+
+#[test]
+fn cancelled_work_never_attempts_to_spawn_the_program() {
+    let result = capture(
+        OsStr::new("/nonexistent/cue-test/no-provider"),
+        &[],
+        32,
+        Duration::from_secs(1),
+        &AtomicBool::new(true),
+    );
+    assert_eq!(result.unwrap_err(), CommandError::Cancelled);
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "id": "de9a867c-dc31-4716-a25c-627485624704",
+    "created_at": "2026-03-18T12:35:12Z",
+    "label": "Synthetic note",
+    "thumbnail": null,
+    "formats": [{"mime": "text/plain", "size": 14}]
+  },
+  {
+    "id": "32a627e4-44ed-4315-8d45-ccc94eec2b19",
+    "created_at": "2026-03-18T12:30:10Z",
+    "label": "Synthetic note",
+    "thumbnail": "/synthetic/unused.png",
+    "formats": [{"mime": "image/png", "size": 1024}]
+  },
+  {
+    "id": "2a0ac97c-e921-4c95-95cc-eee749721ee2",
+    "created_at": "2026-03-18T12:30:00Z",
+    "label": null,
+    "thumbnail": null,
+    "formats": [{"mime": "application/rtf", "size": 2048}]
+  }
+]

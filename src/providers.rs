@@ -11,7 +11,7 @@ use std::{
 
 use calloop::channel::{self, Channel};
 use cue::{
-    adapters::{Error, chrome},
+    adapters::{Error, chrome, richclip},
     command::{CommandError, capture},
     palette::{Item, LoadError},
     stile,
@@ -45,17 +45,35 @@ fn chromectl(args: &[&str], limit: usize, cancelled: &AtomicBool) -> Result<Outp
         Duration::from_secs(3),
         cancelled,
     )
-    .map_err(|error| match error {
+    .map_err(command_error)
+}
+
+fn command_error(error: CommandError) -> Error {
+    match error {
         CommandError::TimedOut => Error::TimedOut,
         CommandError::TooLarge => Error::TooLarge,
         CommandError::Unavailable | CommandError::Cancelled => Error::Unavailable,
-    })
+    }
 }
+
+fn richclip_command(args: &[&str], limit: usize, cancel: &AtomicBool) -> Result<Output, Error> {
+    capture(
+        OsStr::new("richclip"),
+        args,
+        limit,
+        Duration::from_secs(2),
+        cancel,
+    )
+    .map_err(command_error)
+}
+
+pub const CLIPBOARD: &str = "clipboard";
 
 #[derive(Clone, Copy)]
 pub enum Source {
     Stile(stile::Source),
     Chrome,
+    Clipboard,
 }
 
 pub struct Snapshot {
@@ -64,16 +82,33 @@ pub struct Snapshot {
 }
 
 impl Source {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::Stile(stile::Source::Windows),
         Self::Stile(stile::Source::Workspaces),
         Self::Chrome,
+        Self::Clipboard,
     ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Stile(source) => source.provider(),
             Self::Chrome => "chrome",
+            Self::Clipboard => CLIPBOARD,
+        }
+    }
+
+    fn failed(self, error: Error) -> Snapshot {
+        Snapshot {
+            rows: Err(if error == Error::TimedOut {
+                LoadError::TimedOut
+            } else {
+                LoadError::Unavailable
+            }),
+            notice: match self {
+                Self::Stile(_) => None,
+                Self::Chrome => Some(chrome::load_error(error)),
+                Self::Clipboard => Some(richclip::load_error(error)),
+            },
         }
     }
 
@@ -95,27 +130,25 @@ impl Source {
                             notice,
                         }
                     }
-                    Err(error) => Snapshot {
-                        rows: Err(if error == Error::TimedOut {
-                            LoadError::TimedOut
-                        } else {
-                            LoadError::Unavailable
-                        }),
-                        notice: Some(chrome::load_error(error)),
+                    Err(error) => self.failed(error),
+                }
+            }
+            Self::Clipboard => {
+                match richclip_command(&richclip::LIST_ARGS, 1024 * 1024, cancel)
+                    .and_then(|out| richclip::list(out.status.code(), &out.stdout))
+                {
+                    Ok(items) => Snapshot {
+                        rows: Ok(items),
+                        notice: None,
                     },
+                    Err(error) => self.failed(error),
                 }
             }
         }
     }
 
     pub fn unavailable(self) -> Snapshot {
-        Snapshot {
-            rows: Err(LoadError::Unavailable),
-            notice: match self {
-                Self::Stile(_) => None,
-                Self::Chrome => Some(Error::Unavailable.message()),
-            },
-        }
+        self.failed(Error::Unavailable)
     }
 
     fn activate(self, id: &str) -> Result<Option<&'static str>, &'static str> {
@@ -135,25 +168,42 @@ impl Source {
                     .map(|outcome| outcome.notice())
                     .map_err(chrome::focus_error)
             }
+            Self::Clipboard => Err("clipboard items cannot be focused"),
         }
     }
 }
 
 #[derive(Default)]
-pub struct Queries {
+pub struct Jobs {
     cancelled: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
 }
 
-impl Queries {
-    pub fn start(&mut self, source: Source) -> Channel<Snapshot> {
+impl Jobs {
+    pub fn snapshot(&mut self, source: Source) -> Channel<Snapshot> {
+        self.spawn(source.id(), move |cancel| source.load(cancel))
+    }
+
+    pub fn restore(&mut self, id: String) -> Channel<Result<(), Error>> {
+        self.spawn("restore", move |cancel| {
+            let args = richclip::restore_args(&id)?;
+            let out = richclip_command(&args, 64 * 1024, cancel)?;
+            richclip::restore(out.status.code())
+        })
+    }
+
+    fn spawn<T: Send + 'static>(
+        &mut self,
+        name: &str,
+        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    ) -> Channel<T> {
         let (tx, rx) = channel::channel();
         let cancel = self.cancelled.clone();
-        // If the worker cannot start, its closed channel marks this source unavailable.
+        // A closed channel without a reply reports a worker that could not start or finish.
         if let Ok(worker) = thread::Builder::new()
-            .name(format!("cue-{}", source.id()))
+            .name(format!("cue-{name}"))
             .spawn(move || {
-                let _ = tx.send(source.load(&cancel));
+                let _ = tx.send(work(&cancel));
             })
         {
             self.workers.push(worker);
@@ -162,7 +212,7 @@ impl Queries {
     }
 }
 
-impl Drop for Queries {
+impl Drop for Jobs {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
         for worker in self.workers.drain(..) {

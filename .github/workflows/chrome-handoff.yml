@@ -30,6 +30,7 @@ jobs:
           rustup toolchain install
           cargo build --locked
       - name: Prepare a two-output River desktop
+        id: desktop
         run: |
           fixture=$(mktemp -d /tmp/cue-ci-XXXXXX)
           echo "CUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
@@ -66,6 +67,7 @@ jobs:
           python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
             --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1 --pairing-control
       - name: Verify delivery using pre-overlay test observations
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' }}
         env:
           BROWSER: ${{ steps.browser.outputs.chrome-path }}
         run: |

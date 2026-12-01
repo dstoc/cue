@@ -8,6 +8,17 @@ Stile reports a focused toplevel ID, lock state and exclusive layer focus. Chrom
 
 Pinned chromectl v1 exposes the selected tab within each window. Several rows can have `active: true` at once. Its focus receipt reports activation of the exact tab and the outcome of requesting focus for the window in Chrome's activation reply. The receipt omits that window's ID. A user can move a tab between windows after Cue lists it. [v1 contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md) · [Activation implementation](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/extension/worker.js#L140-L166)
 
+## Two-output experiment
+
+The fixture ran Chrome for Testing 158.0.8127.88 on River 0.5.2 with Stile v0.1.1. With two identical window titles and URLs, the stock v1 tab snapshots stayed identical as focus went from A to B, back to A, and to a third window with no chromectl connection. [Stock CLI run](https://github.com/dstoc/cue/actions/runs/46619923977/job/142546655505)
+
+The [Chrome workflow](../.github/workflows/chrome-handoff.yml) also runs two research controls. They instrument a temporary copy of the producer's worker with the same permissions. A private test host records focus flags and IDs only for explicitly sampled lists. It passes stock replies to the real producer. The fixture sets up ordinary toplevel focus with Stile, samples before starting Cue, and compares the resulting pairs with an independent window creation record.
+
+- `--pairing-control` distinguished the two same-title windows and observed zero connected Chrome focus claims when the third window received focus. It rejected a held B sample delivered after an observed A→B→A switch. Restarting the native host kept the open windows but invalidated their old refs. Closing and reopening the browser produced a new Stile window ID.
+- `--paired-handoff-control` observed both profiles before invoking Cue from the source window. After Cue released its overlay, activated the exact Juniper tab and exited, the **fixture** asked Stile to focus the previously observed target. Juniper alone received the next trusted DOM key sequence. With stock Cue and no fixture-issued Stile request, Cobalt alone received it. [Both key recipients and lifetime checks](https://github.com/dstoc/cue/actions/runs/46621317293/job/142551496760)
+
+The fixture can hold desktop focus steady and keep earlier observations in memory. A cold Cue invocation has neither guarantee. No samples from Cue's exclusive layer or its action enter the experiment's pair table.
+
 ## When to discard a candidate
 
 Consider a switch from connected window A to unconnected window B. Stile can already report B while Chrome is still processing the keyboard leave for A. Pairing those reads would teach Cue to send future keys for A to B. A switch from A to B and back between reads can also leave the two endpoint snapshots identical. Independent clocks, identical titles, a short delay or a second matching sample cannot exclude either history. Stile publishes changes at render boundaries. Its focus subscription lacks a shared Chrome focus generation and does not report every change of exclusive layer focus. [Stile publication](https://github.com/dstoc/stile/blob/27b0a37d52c79909d62fc3bdb69d9694ca0ed096/src/river/subscriptions.rs#L23-L89)

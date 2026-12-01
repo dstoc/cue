@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/dstoc/cue/compare/v0.1.0...v0.1.1) (2026-12-01)
+
+
+### Features
+
+* open stashed Stile windows ([b3c8a00](https://github.com/dstoc/cue/commit/b3c8a007ef8837f5fe97d39d27c43b175e674a61))
+
+
+### Bug Fixes
+
+* distinguish palette results and preserve deliberate selections ([e2a6dba](https://github.com/dstoc/cue/commit/e2a6dba399f64346babd41ec7680e3aaba8a4f8a))
+
 ## 0.1.0 (2026-12-01)
 
 

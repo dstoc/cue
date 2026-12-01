@@ -237,8 +237,8 @@ def pairing_control(browser, close_browser, restart_host, snapshot, stile, profi
         rows = snapshot(starting=True)
         if len(rows) == 2 and all(row["profile_id"] != profile for row in rows):
             return rows
-    reconnected = wait("new connection to the same open windows", new_connection)
-    new_profile = reconnected[0]["profile_id"]
+    host_restart_tabs = wait("new connection to the same open windows", new_connection)
+    new_profile = host_restart_tabs[0]["profile_id"]
     now, new_measurement = sample_profile(new_profile)
     assert windows() == known and {r["profile_id"] for r in now} == {new_profile}
     assert {(r["window_id"], r["tab_id"]) for r in initial} == {(r["window_id"], r["tab_id"]) for r in now}
@@ -255,13 +255,13 @@ def pairing_control(browser, close_browser, restart_host, snapshot, stile, profi
     wait("the native host disconnected", lambda: not profiles())
     reopened = browser("connected", page, outputs[1])
     assert reopened not in known
-    def reconnected():
+    def reopened_tabs():
         rows = snapshot(starting=True)
         return rows if len(rows) == 1 and rows[0]["title"] == page[0] else None
-    fresh, = wait("a fresh connection for the reopened browser", reconnected)
+    fresh, = wait("a fresh connection for the reopened browser", reopened_tabs)
     assert fresh["profile_id"] not in {profile, new_profile}
-    assert fresh["active"] and fresh["tab_ref"] not in {r["tab_ref"] for r in reconnected}
-    for old in reconnected:
+    assert fresh["active"] and fresh["tab_ref"] not in {r["tab_ref"] for r in host_restart_tabs}
+    for old in host_restart_tabs:
         check_stale(old["tab_ref"])
     after = snapshot()
     assert len(after) == 1 and after[0]["tab_ref"] == fresh["tab_ref"] and after[0]["active"]

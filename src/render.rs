@@ -16,6 +16,7 @@ const INK: u32 = 0xf1f0e7;
 const MUTED: u32 = 0xacafa2;
 const SELECTION: u32 = 0x455740;
 const CARET: u32 = 0xc6dea8;
+const NOTICE: u32 = 0xe5c693;
 
 pub fn visible_capacity(height: u32) -> usize {
     (height.saturating_sub(SEARCH_HEIGHT + 2 * INSET) / ROW_HEIGHT) as usize
@@ -63,6 +64,7 @@ fn search(ctx: &Context, palette: &Palette, width: f64) -> Result<(), cairo::Err
     color(ctx, MUTED);
     ctx.set_line_width(1.8);
     ctx.set_line_cap(LineCap::Round);
+    ctx.new_sub_path();
     ctx.arc(28.0, 30.0, 7.0, 0.0, TAU);
     ctx.move_to(33.0, 35.0);
     ctx.line_to(39.0, 41.0);
@@ -244,7 +246,18 @@ pub fn draw(
     color(ctx, PAPER);
     ctx.paint()?;
     ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
+    // Keep the status inside the header so it cannot displace a selected row or the loading bar.
+    let notices: Vec<_> = palette.notices().collect();
+    ctx.save()?;
+    if !notices.is_empty() {
+        ctx.set_font_size(13.0);
+        color(ctx, NOTICE);
+        ctx.move_to(19.0, 55.0);
+        label(ctx, &notices.join(" · "), w - 38.0)?;
+        ctx.translate(0.0, -9.0);
+    }
     search(ctx, palette, w)?;
+    ctx.restore()?;
     results(ctx, palette, list, height, elapsed)?;
 
     if list < w {

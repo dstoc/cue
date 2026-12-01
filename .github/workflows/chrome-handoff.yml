@@ -1,0 +1,61 @@
+name: Chrome keyboard handoff
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dstoc/chromectl
+          ref: 7d771aca63f196562ada50d65b04f11ce2ae54d7
+          path: producer
+          persist-credentials: false
+      - id: browser
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4
+        with:
+          chrome-version: 158.0.8127.88
+      - name: Build the matching Chrome native host and extension
+        working-directory: producer
+        run: |
+          rustup toolchain install
+          cargo build --locked
+      - name: Prepare a two-output River desktop
+        run: |
+          fixture=$(mktemp -d /tmp/cue-ci-XXXXXX)
+          echo "CUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
+          docker run --name cue-desktop --detach \
+            --mount "type=bind,src=$fixture,dst=$fixture" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
+            archlinux:base sleep infinity
+          docker exec cue-desktop bash -euc '
+            pacman -Syu --noconfirm --needed git gcc rustup pkgconf cairo libxkbcommon wayland \
+              ttf-dejavu python river wtype curl
+            curl -fLsS --retry 3 -o /tmp/stile.tar.gz \
+              https://github.com/dstoc/stile/releases/download/v0.1.1/stile-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+            echo "f69b63c0e0b816ff264e163eaccfe167744a94fb3dbe116835d7813ff77d766f  /tmp/stile.tar.gz" | sha256sum -c
+            tar xzf /tmp/stile.tar.gz -C /usr/local/bin stile
+            git config --global --add safe.directory /src
+            cd /src
+            rustup toolchain install
+            CARGO_TARGET_DIR=/tmp/target cargo build --locked --bin cue
+          '
+          docker cp cue-desktop:/tmp/target/debug/cue "$fixture/cue"
+      - name: Select a background tab and type into its page
+        env:
+          BROWSER: ${{ steps.browser.outputs.chrome-path }}
+        run: |
+          fixture="$CUE_FIXTURE"
+          python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
+            --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1
+      - if: always()
+        run: docker rm --force cue-desktop || true

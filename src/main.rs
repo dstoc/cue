@@ -1,7 +1,7 @@
 mod providers;
 mod wayland;
 
-use cue::palette::{Effect, LoadError};
+use cue::palette::Effect;
 use std::{error::Error, process::ExitCode};
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -10,11 +10,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         id,
         action,
     } = wayland::run()?
+        && let Some(notice) = providers::activate(provider, &id, &action)?
     {
-        providers::activate(provider, &id, &action).map_err(|why| match why {
-            LoadError::TimedOut => "Stile timed out while switching targets",
-            LoadError::Unavailable => "Stile could not switch to the selected target",
-        })?;
+        eprintln!("cue: {notice}");
     }
     Ok(())
 }

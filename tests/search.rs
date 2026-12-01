@@ -56,6 +56,38 @@ fn a_ticket_settles_once_and_failure_preserves_other_providers() {
 }
 
 #[test]
+fn notices_follow_the_accepted_snapshot_and_current_provider_scope() {
+    const PARTIAL: &str = "Some Chrome profiles are unavailable.";
+    const TIMEOUT: &str = "Chrome tabs timed out.";
+    let mut palette = Palette::empty();
+    let windows = palette.start_snapshot("windows");
+    let tabs = palette.start_snapshot("chrome");
+    let rows = vec![
+        Item::new("scope", "Chrome Tabs", "", Action::Scope("Tabs".into())),
+        tab("open", "Readme"),
+    ];
+    palette.finish_snapshot_with_notice(tabs, Ok(rows), Some(PARTIAL));
+    palette.finish_snapshot_with_notice(windows, Err(LoadError::Unavailable), Some("No windows."));
+    assert_eq!(
+        palette.notices().collect::<Vec<_>>(),
+        [PARTIAL, "No windows."]
+    );
+    palette.insert("Chrome Tabs");
+    palette.activate(false);
+    assert_eq!(palette.selected_title(), Some("Readme"));
+    assert_eq!(palette.notices().collect::<Vec<_>>(), [PARTIAL]);
+    assert!(!palette.loading());
+    let next = palette.start_snapshot("chrome");
+    assert_eq!(palette.notices().next(), None);
+    assert!(!palette.finish_snapshot_with_notice(tabs, Ok(Vec::new()), Some("Stale")));
+    assert!(palette.loading());
+    palette.finish_snapshot_with_notice(next, Err(LoadError::TimedOut), Some(TIMEOUT));
+    assert_eq!(palette.notices().next(), Some(TIMEOUT));
+    assert!(palette.selected_item().is_none());
+    assert!(!palette.loading());
+}
+
+#[test]
 fn ranking_compares_title_subtitle_and_metadata_and_breaks_ties_deterministically() {
     let mut palette = Palette::empty();
     let ticket = palette.start_snapshot("chrome");

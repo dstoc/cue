@@ -1,8 +1,10 @@
 # Cue
 
-Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads Stile's windows and workspaces independently. Search by window title, application, workspace or monitor. Select **Windows** or **Workspaces** to narrow the search.
+Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads Stile windows, Stile workspaces, and Chrome tabs independently. Search all available results or select **Windows**, **Workspaces**, or **Chrome Tabs** to narrow the search.
 
-Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter switches to the selected window or workspace after Cue releases the keyboard. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
+Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
+
+Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. Cue passes the selected tab's opaque reference to `chromectl focus`. A browser acknowledgement reports its window focus request. River and Stile control subsequent key delivery. See the [supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md).
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)

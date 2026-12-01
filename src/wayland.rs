@@ -3,14 +3,13 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
-use crate::providers;
+use crate::providers::{Queries, Source};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
-    palette::{Effect, LoadError, Palette},
+    palette::{Effect, Palette},
     render,
-    stile::Source,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, SurfaceData},
@@ -60,7 +59,7 @@ pub fn run() -> Result<Effect> {
     layer.set_exclusive_zone(0);
     request_available_size(&layer);
 
-    let mut queries = providers::Queries::default();
+    let mut queries = Queries::default();
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -83,16 +82,19 @@ pub fn run() -> Result<Effect> {
         .insert(events.handle())
         .map_err(|e| e.error)?;
 
-    for source in [Source::Windows, Source::Workspaces] {
-        let ticket = overlay.palette.start_snapshot(source.provider());
+    for source in Source::ALL {
+        let ticket = overlay.palette.start_snapshot(source.id());
         events
             .handle()
             .insert_source(queries.start(source), move |event, _, overlay| {
                 let result = match event {
                     channel::Event::Msg(result) => result,
-                    channel::Event::Closed => Err(LoadError::Unavailable),
+                    channel::Event::Closed => source.unavailable(),
                 };
-                overlay.dirty |= overlay.palette.finish_snapshot(ticket, result);
+                overlay.dirty |=
+                    overlay
+                        .palette
+                        .finish_snapshot_with_notice(ticket, result.rows, result.notice);
             })
             .map_err(|e| e.error)?;
     }

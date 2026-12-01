@@ -132,6 +132,10 @@ fn distinguishes_enabled_empty_permission_failures_and_usable_partial_results() 
         synced::list_error(Error::PermissionDenied),
         "Synced Tabs is off in the connected profiles."
     );
+    assert_eq!(
+        synced::list_error(Error::InvalidCommand),
+        "This chromectl version does not support Synced Tabs."
+    );
     assert_ne!(
         synced::list_error(Error::TooLarge),
         synced::list_error(Error::InvalidResponse)

@@ -549,6 +549,7 @@ def test(cue, runtime):
             ("synced-tabs", "hang", "beta", timeout),
             ("synced-tabs-empty", "unsupported", None, b""),
             ("synced-tabs-permission-denied", "unsupported", None, b""),
+            ("unsupported", "unsupported", None, b""),
         ):
             # Cancel a slow first request, then open a fresh scope in the same process.
             cancel = which == "first device"
@@ -585,8 +586,8 @@ def test(cue, runtime):
                 if snapshot == "synced-tabs-empty":
                     eventually("settled empty synced list", lambda: empty() and not warning())
                 else:
-                    eventually("denied synced list", lambda: warning() and not selected())
-                    assert not empty(), "denied synced list declared empty"
+                    eventually("synced list failure in its scope", lambda: warning() and not selected())
+                    assert not empty(), "failed synced list declared empty"
                 run("wtype", "-k", "Escape")
                 change_query("Synced Tabs", live["title"])
                 eventually("live tab remains usable", lambda: selected() and not warning())
@@ -618,7 +619,7 @@ def test(cue, runtime):
             assert recorded == [*expected, {"args": args, "exclusive": False}], recorded
         assert opened_devices == set(references.values()), opened_devices
         print("Synthetic chromectl Synced Tabs: on-demand listing, distinct same-name devices, "
-              "mixed/empty/denied lists, and one exact local open after release; stale and timeout bounded.",
+              "mixed, empty, denied and unsupported lists, one exact local open after release, and bounded stale/timeout results.",
               flush=True)
 
     def clipboard(output, receiver_log):

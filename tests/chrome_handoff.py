@@ -79,11 +79,72 @@ sys.exit(result.returncode)
     path.chmod(0o755)
 
 
-def pairing_control(browser, close_browser, snapshot, stile, profiles, check_stale, outputs, on_sample=None):
+def same_focus(trace):
+    # Only the observations available to this fixture count; a missed switch is undetectable.
+    return bool(trace and trace[0] and all(value == trace[0] for value in trace))
+
+
+def focus_context(stile):
+    state = stile("get", "state")
+    if state["locked"] or state["exclusive_layer_focus"] or not state["focused_window"]:
+        return None
+    return state["instance"], state["focused_window"]
+
+
+def candidate(trace, claims):
+    if same_focus(trace) and len(claims) == 1:
+        return claims[0], trace[0]
+
+
+def generations(profile_ids, sample_profile):
+    result = []
+    for profile in sorted(profile_ids):
+        rows, measurement = sample_profile(profile)
+        assert {row["profile_id"] for row in rows} == {profile}
+        result.append((profile, measurement["worker_generation"], measurement["host_generation"]))
+    return tuple(result)
+
+
+def observe_focus(label, stile_window, profile_ids, sample_profile, stile):
+    """Take three bounded observations before Cue opens. Return no pair when no window is focused."""
+    last = []
+    sequences = {}
+    for index in range(3):
+        bracket = [focus_context(stile)]
+        claim = []
+        generation = []
+        for profile in sorted(profile_ids):
+            rows, measurement = sample_profile(profile)
+            assert {row["profile_id"] for row in rows} == {profile}
+            gen = (measurement["worker_generation"], measurement["host_generation"])
+            seq = measurement["sequence"]
+            assert seq > sequences.get((profile, gen), 0), "Replayed browser sample"
+            sequences[profile, gen] = seq
+            generation.append((profile, *gen))
+            claim.extend((profile, w["id"]) for w in measurement["windows"] if w["focused"])
+        bracket.append(focus_context(stile))
+        bounded = same_focus(bracket) and bracket[0][1] == stile_window
+        pair = candidate(bracket, claim) if bounded else None
+        print(f"{label} sample {index + 1}: Stile bracket={bracket}, "
+              f"Chrome focus claims={claim}, pair={pair}", flush=True)
+        last.append((bounded and len(claim) <= 1, pair, tuple(generation)))
+        if index < 2:
+            time.sleep(0.12)
+    # A test settling criterion, not a guarantee about independent desktop clients.
+    assert last[-1][0] and last[-1] == last[-2], f"Declined unsettled/ambiguous fixture sample at {label}"
+    assert len({record[2] for record in last}) == 1, "Native or worker generation changed during read"
+    return last[-1][1], last[-1][2]
+
+
+def pairing_control(browser, close_browser, restart_host, snapshot, stile, profiles, check_stale, outputs,
+                    sample_profile):
     # Window creation order labels the fixture. The tested CLI has no access to that order.
     page = ["Duplicate"]
     a = browser("connected", page, outputs[0])
-    wait("first connected tab", lambda: len(snapshot(starting=True)) == 1)
+    def first_window():
+        rows = snapshot(starting=True)
+        return rows[0] if len(rows) == 1 else None
+    a_tab = wait("first connected tab", first_window)
     b = browser("connected", page, outputs[1], new_window=True)
     wait("second connected window", lambda: len(snapshot(starting=True)) == 2)
     unconnected = browser("unconnected", page, outputs[0], connected=False)
@@ -115,19 +176,32 @@ def pairing_control(browser, close_browser, snapshot, stile, profiles, check_sta
 
     initial = read()
     print("Fixture Stile windows (app ID, title, workspace):", json.dumps(known), flush=True)
-    print("v1 connected tab rows:", json.dumps(initial, sort_keys=True), flush=True)
+    ids = {row["window_id"] for row in initial}
+    b_id, = ids - {a_tab["window_id"]}
+    profile = a_tab["profile_id"]
+    oracle = {a: (profile, a_tab["window_id"]), b: (profile, b_id), unconnected: None}
+    print(f"v1 connected profile={profile}, window IDs={sorted(ids)}, "
+          f"tab IDs={[row['tab_id'] for row in initial]}, title and URL identical.", flush=True)
     print("Fixture setup uses explicit Stile focus commands. Cue is closed.", flush=True)
+    held_a = None
     for label, window in [("A", a), ("B", b), ("A again", a), ("unconnected", unconnected)]:
         stile("--no-warp", "focus", "--window", window)
         def focused():
             return (stile("get", "focused")["window"] or {}).get("id") == window
         wait(f"Stile focus on {label}", focused)
+        observed, _ = observe_focus(label, window, [profile], sample_profile, stile)
+        measured = observed[0] if observed else None
+        assert measured == oracle[window], f"Fixture ground truth differs from the observed claim at {label}"
+        if window == a:
+            held_a = observed
+        if window == unconnected:
+            assert held_a and observed is None
+            assert candidate([held_a[1], focus_context(stile)], [held_a[0]]) is None
+            print("Held A reading rejected after focus changed to the unconnected window.", flush=True)
         # Sample twice to expose any change in recency after focus settles.
         for sample in range(2):
             assert focused() and not stile("get", "state")["exclusive_layer_focus"]
             rows = read()
-            if on_sample is not None:
-                on_sample(label, window, rows)
             assert focused() and not stile("get", "state")["exclusive_layer_focus"]
             assert windows() == known
             assert {profile["profile_id"] for profile in profiles()} == {initial[0]["profile_id"]}
@@ -140,7 +214,42 @@ def pairing_control(browser, close_browser, snapshot, stile, profiles, check_sta
             if sample == 0:
                 time.sleep(0.15)
 
-    # Lifecycle control after all focus measurements. Observe disappearance before restarting.
+    # Hold an actual browser result across a recorded A→B→A transition.
+    def set_and_read(window):
+        stile("--no-warp", "focus", "--window", window)
+        def arrived():
+            ctx = focus_context(stile)
+            return ctx if ctx and ctx[1] == window else None
+        return wait("commanded Stile window", arrived)
+    trace = [set_and_read(a), set_and_read(b)]
+    held, _ = observe_focus("B (hold reply)", b, [profile], sample_profile, stile)
+    trace.append(set_and_read(a))
+    assert held and held[0] == oracle[b] and held[0] != oracle[a]
+    assert candidate([trace[0], trace[-1]], [held[0]]) == (oracle[b], trace[0])
+    assert candidate(trace, [held[0]]) is None
+    print("Equal A endpoints enclosed a B result. The recorded B transition rejected the held sample.",
+          flush=True)
+
+    # Restart only the fixture's stock native host. Both browser windows stay open.
+    _, old_measurement = sample_profile(profile)
+    restart_host("connected")
+    def new_connection():
+        rows = snapshot(starting=True)
+        if len(rows) == 2 and all(row["profile_id"] != profile for row in rows):
+            return rows
+    reconnected = wait("new connection to the same open windows", new_connection)
+    new_profile = reconnected[0]["profile_id"]
+    now, new_measurement = sample_profile(new_profile)
+    assert windows() == known and {r["profile_id"] for r in now} == {new_profile}
+    assert {(r["window_id"], r["tab_id"]) for r in initial} == {(r["window_id"], r["tab_id"]) for r in now}
+    assert {r["tab_ref"] for r in now}.isdisjoint(r["tab_ref"] for r in initial)
+    assert old_measurement["host_generation"] != new_measurement["host_generation"]
+    for old in initial:
+        check_stale(old["tab_ref"])
+    print("Host-only restart preserved Chrome and Stile window IDs, changed connection and tab refs, "
+          "and rejected the old refs.", flush=True)
+
+    # Separately close the whole browser and observe both compositor windows disappearing.
     close_browser("connected")
     wait("both connected compositor windows closed", lambda: set(windows()) == {unconnected})
     wait("the native host disconnected", lambda: not profiles())
@@ -150,9 +259,9 @@ def pairing_control(browser, close_browser, snapshot, stile, profiles, check_sta
         rows = snapshot(starting=True)
         return rows if len(rows) == 1 and rows[0]["title"] == page[0] else None
     fresh, = wait("a fresh connection for the reopened browser", reconnected)
-    assert fresh["profile_id"] != initial[0]["profile_id"]
-    assert fresh["active"] and fresh["tab_ref"] not in {r["tab_ref"] for r in initial}
-    for old in initial:
+    assert fresh["profile_id"] not in {profile, new_profile}
+    assert fresh["active"] and fresh["tab_ref"] not in {r["tab_ref"] for r in reconnected}
+    for old in reconnected:
         check_stale(old["tab_ref"])
     after = snapshot()
     assert len(after) == 1 and after[0]["tab_ref"] == fresh["tab_ref"] and after[0]["active"]
@@ -245,8 +354,9 @@ def test(args, root):
         def identity(row):
             return tuple(row[field] for field in ("profile_id", "window_id", "tab_id", "tab_ref", "url"))
 
-        def snapshot(*, starting=False):
-            argv, e = command([binary, "tabs", "--json"], False)
+        def snapshot(*, starting=False, profile=None):
+            selector = ["--profile", profile] if profile else []
+            argv, e = command([binary, *selector, "tabs", "--json"], False)
             r = subprocess.run(argv, env=e, cwd=root, capture_output=True, timeout=5)
             if r.returncode == 1 and json.loads(r.stdout).get("error", {}).get("code") == "not_connected":
                 assert starting, "Fixture disconnected after setup"
@@ -274,6 +384,21 @@ def test(args, root):
             return rows
 
         browsers = {}
+        ledgers_by_root = {}
+        ledgers_by_connection = {}
+        instrumented = args.pairing_control or args.paired_handoff_control
+
+        def live_profiles():
+            return json.loads(run(binary, "status", "--json", desktop=False))["profiles"]
+
+        def sample_profile(profile):
+            from chrome_focus_probe import sample
+            if profile not in ledgers_by_connection:
+                # The reconnect control has one installed profile and one live connection.
+                assert len(ledgers_by_root) == 1 and [p["profile_id"] for p in live_profiles()] == [profile]
+                ledgers_by_connection[profile] = next(iter(ledgers_by_root.values()))
+            return sample(ledgers_by_connection[profile], lambda: snapshot(profile=profile))
+
         def browser(profile, names, output, *, connected=True, new_window=False):
             workspace = output["visible_workspace"]
             stile("workspace", str(workspace))
@@ -282,6 +407,10 @@ def test(args, root):
             if connected and not new_window:
                 subprocess.run([binary, "install"], env=browser_env, cwd=root, check=True,
                                capture_output=True, timeout=8)
+                if instrumented:
+                    from chrome_focus_probe import install
+                    previous = {p["profile_id"] for p in live_profiles()}
+                    ledgers_by_root[profile] = install(root, profile)
             flags = [f"--load-extension={extension}"] if connected else ["--disable-extensions"]
             if new_window:
                 flags.append("--new-window")
@@ -310,6 +439,12 @@ def test(args, root):
                          if w["id"] not in old and w["workspace"] == workspace]
                 return found[0]["id"] if len(found) == 1 else None
             window = wait(f"{profile} Wayland window on {output['name']}", ready)
+            if instrumented and connected and not new_window:
+                def connected_id():
+                    added = {p["profile_id"] for p in live_profiles()} - previous
+                    return next(iter(added)) if len(added) == 1 else None
+                connection = wait("one new native connection for this fixture host", connected_id)
+                ledgers_by_connection[connection] = ledgers_by_root[profile]
             if connected and not args.pairing_control:
                 wait(f"{profile} native host returned its test pages", lambda: set(names) <= tabs().keys())
             return window
@@ -329,16 +464,26 @@ def test(args, root):
         # Attach a virtual keyboard without sending a key to either browser.
         start("wtype", "-", stdin=subprocess.PIPE)
         if args.pairing_control:
-            def profiles():
-                return json.loads(run(binary, "status", "--json", desktop=False))["profiles"]
             def check_stale(ref):
                 # Both old refs belong to a connection that demonstrably closed.
                 r = subprocess.run([binary, "focus", ref], env=env, capture_output=True, timeout=5)
                 assert r.returncode == 1 and r.stderr == b""
                 expected = json.loads((args.specimens / "stale_target.json").read_text())
                 assert json.loads(r.stdout) == expected
-            pairing_control(browser, lambda profile: stop(browsers.pop(profile)), snapshot, stile,
-                            profiles, check_stale, (source_output, target_output))
+            def restart_host(profile):
+                # The pinned producer fixture finds the exact executable in this disposable
+                # browser's descendants. The pidfd is used only to control the test lifecycle.
+                import runpy
+                producer = args.specimens.resolve().parents[1]
+                helpers = runpy.run_path(str(producer / "scripts/live-native.py"))
+                fd = helpers["find_host"](browsers[profile], binary)
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    assert helpers["exited"](fd, 5000), "Fixture native host did not exit"
+                finally:
+                    os.close(fd)
+            pairing_control(browser, lambda profile: stop(browsers.pop(profile)), restart_host, snapshot,
+                            stile, live_profiles, check_stale, (source_output, target_output), sample_profile)
             return
         initial_workspaces = {o["name"]: o["visible_workspace"] for o in (source_output, target_output)}
         # The first window has two pages. Select its initially inactive page.
@@ -361,6 +506,27 @@ def test(args, root):
         assert initial_windows[source_window][1:] == (source_output["visible_workspace"], True)
         assert initial_windows[target_window][1:] == (target_output["visible_workspace"], True)
 
+        learned = {}
+        if args.paired_handoff_control:
+            source_key = (source["profile_id"], source["window_id"])
+            target_key = (target["profile_id"], target["window_id"])
+            profiles = {source_key[0], target_key[0]}
+            for label, window, oracle in [("source", source_window, source_key),
+                                          ("target", target_window, target_key),
+                                          ("source again", source_window, source_key)]:
+                # Commands set fixture ground truth. The in-memory table uses only the independently
+                # observed browser focus plus Stile's reported current window, never titles or the oracle.
+                stile("--no-warp", "focus", "--window", window)
+                wait("fixture focus for measurement",
+                     lambda: (stile("get", "focused")["window"] or {}).get("id") == window)
+                pair, epochs = observe_focus(label, window, profiles, sample_profile, stile)
+                assert pair is not None
+                key, context = pair
+                assert context[1] == window and key == oracle, "Pre-action observation disagreed with oracle"
+                assert learned.get(key, (context, epochs)) == (context, epochs)
+                learned[key] = context, epochs
+            assert len(learned) == 2 and len({ctx for ctx, _ in learned.values()}) == 2
+
         stile("--no-warp", "focus", "--window", source_window)
         run("wtype", "p")
         current = wait("source DOM received the setup key",
@@ -372,6 +538,13 @@ def test(args, root):
 
         if args.preflight:
             return
+        if args.paired_handoff_control:
+            # Revalidate the observed lifetimes before launching Cue. Discard all focus flags here.
+            pre_context = focus_context(stile)
+            fresh_epochs = generations(profiles, sample_profile)
+            assert same_focus([pre_context, focus_context(stile)]) and pre_context[1] == source_window
+            assert all(ctx[0] == pre_context[0] and epochs == fresh_epochs for ctx, epochs in learned.values())
+
         run("wtype", "-k", "F8")
         wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
@@ -424,12 +597,21 @@ def test(args, root):
             print(f"Trusted DOM token {token} reached {received} only.", flush=True)
             return received
 
-        # Observe automatic delivery before any further activation, pointer or focus command.
+        if args.paired_handoff_control:
+            # Reuse the pre-overlay observation only after Cue exited and this exact ref was active.
+            row = before[target["title"]]
+            (instance, window), _ = learned[(row["profile_id"], row["window_id"])]
+            current_context = focus_context(stile)
+            assert current_context and current_context[0] == instance
+            assert row["active"] and row["tab_ref"] == target["tab_ref"] and window in windows()
+            print(f"Fixture-only control focuses previously observed Stile ID {window}.", flush=True)
+            stile("--no-warp", "focus", "--window", window)
         received = send_and_observe("k" + secrets.token_hex(4), before)
         refs = (evidence / "focus-refs").read_text().splitlines()
         assert [json.loads(ref) for ref in refs] == [target["tab_ref"]], "Unexpected focus invocation"
         if received == target["title"]:
             return
+        assert not args.paired_handoff_control, f"Paired fixture delivered the token to {received}"
         assert received == "Cobalt", f"Unexpected destination: {received}"
         message = f"Keyboard remained on source Cobalt after Chrome activated {target['title']}."
         print(message, flush=True)
@@ -461,6 +643,8 @@ if __name__ == "__main__":
                         help="Require the compositor to deliver keys to the newly activated tab.")
     parser.add_argument("--pairing-control", action="store_true",
                         help="Sample the v1 CLI at known compositor focus transitions before invoking Cue.")
+    parser.add_argument("--paired-handoff-control", action="store_true",
+                        help="Use a pre-overlay test measurement for one fixture-only Stile focus request.")
     parser.add_argument("--preflight", action="store_true",
                         help="Verify the profiles, windows, native hosts and original key receiver.")
     args = parser.parse_args()

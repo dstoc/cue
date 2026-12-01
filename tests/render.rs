@@ -350,7 +350,7 @@ fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
 fn compact_recent_scope_distinguishes_pending_empty_denied_and_partial_snapshots() {
     const EMPTY: &str = "No recently closed tabs or windows";
     let mut palette = Palette::empty();
-    palette.add_on_demand_scope("recent", recent::SCOPE, Icon::Tab, EMPTY);
+    palette.add_on_demand_scope("recent", recent::SCOPE, "", Icon::Tab, EMPTY);
     palette.insert("recent");
     for (case, status, fixture) in [
         (
@@ -407,6 +407,7 @@ fn recent_previews_show_the_tab_url_and_the_windows_profile() {
     palette.add_on_demand_scope(
         "recent",
         recent::SCOPE,
+        "",
         Icon::Tab,
         "No recently closed entries",
     );

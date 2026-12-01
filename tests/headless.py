@@ -66,6 +66,8 @@ def test(cue, runtime):
     replies.write_text("tabs focus")
     recent_replies = runtime / "recent-replies"
     recent_replies.write_text("unsupported unsupported")
+    synced_replies = runtime / "synced-replies"
+    synced_replies.write_text("unsupported unsupported")
     calls = runtime / "chrome-calls"
     calls.touch()
     children = []
@@ -78,6 +80,9 @@ def test(cue, runtime):
 
     def run(*args):
         return subprocess.check_output(args, env=env, timeout=5)
+
+    def change_query(old, new):
+        run("wtype", *(["-k", "BackSpace"] * len(old)), new)
 
     def stile(*args):
         return json.loads(run("stile", *args))["result"]
@@ -397,9 +402,6 @@ def test(cue, runtime):
         def warning():
             return ink((19, 44, 240, 13), "#e5c693")
 
-        def change_query(old, new):
-            run("wtype", *(["-k", "BackSpace"] * len(old)), new)
-
         timeout = b"cue: Chrome did not answer in time. The entry may already have been restored."
         stale = b"cue: That recently closed entry is no longer available."
         malformed_warning = None
@@ -516,6 +518,107 @@ def test(cue, runtime):
             assert seen() == [*expected, {"args": action, "exclusive": False}], seen()
         print("Synthetic chromectl Recent: explicit scope, Backspace cancellation and refresh, partial access, empty, "
               "unavailable and oversized lists, tab/window restore after release, and no repeat after stale or timeout.",
+              flush=True)
+
+    def synced_tabs(output):
+        fixtures = Path(__file__).parent / "fixtures" / "chromectl-v1"
+        tabs = json.loads((fixtures / "synced-tabs.json").read_bytes())["tabs"]
+        references = {tab["url"].rsplit("/", 1)[1]: tab["synced_tab_ref"] for tab in tabs}
+        live = json.loads((fixtures / "tabs.json").read_bytes())["tabs"][0]
+        ink = panel_ink(output)
+        def selected():
+            return ink((12, 91, 5, 3), "#455740")
+        def second_title():
+            return ink((56, 128, 160, 27), "#f1f0e7")
+        def empty():
+            return not selected() and ink((22, 91, 78, 18), "#acafa2")
+        def warning():
+            return ink((19, 44, 240, 13), "#e5c693")
+
+        list_live = {"args": ["tabs", "--json"]}
+        list_synced = {"args": ["synced-tabs", "--json"]}
+        opened_devices = set()
+        stale = b"cue: That synced tab is no longer available."
+        timeout = b"cue: Chrome did not answer in time. The synced tab may already be open locally."
+        replies.write_text("tabs focus")
+        for snapshot, action, which, error in (
+            ("synced-tabs", "open-synced", "first device", b""),
+            ("synced-tabs", "open-synced", "second device", b""),
+            ("synced-tabs-mixed-permission", "open-synced", "alpha", b""),
+            ("synced-tabs-partial", "open-synced-stale", "alpha", stale),
+            ("synced-tabs", "hang", "beta", timeout),
+            ("synced-tabs-empty", "unsupported", None, b""),
+            ("synced-tabs-permission-denied", "unsupported", None, b""),
+        ):
+            # Cancel a slow first request, then open a fresh scope in the same process.
+            cancel = which == "first device"
+            synced_replies.write_text(f"{'hang' if cancel else snapshot} {action}")
+            offset = calls.stat().st_size
+            def seen():
+                return [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()]
+            proc = start(cue, env={**env, "PATH": str(commands)}, stderr=subprocess.PIPE)
+            eventually("exclusive keyboard focus for Synced Tabs", lambda:
+                       stile("get", "state")["exclusive_layer_focus"])
+            run("wtype", "example.org/beta")
+            eventually("remote URL absent from global results", empty)
+            eventually("only live tabs requested from global search", lambda: seen() == [list_live])
+            change_query("example.org/beta", "Synced Tabs")
+            eventually("Synced Tabs shortcut", selected)
+            expected = [list_live]
+            def enter():
+                run("wtype", "-k", "Return")
+                expected.append(list_synced)
+                eventually("one Synced Tabs request on explicit entry", lambda: seen() == expected)
+            started = time.monotonic()
+            enter()
+            if cancel:
+                marker = runtime / "synced-tabs-list-pid"
+                pid = eventually("blocked synced list PID", lambda: marker.exists() and marker.read_text())
+                run("wtype", "-k", "Escape")
+                eventually("cancelled synced list reaped", lambda: not Path(f"/proc/{pid}").exists())
+                assert time.monotonic() - started < 2.5, "Synced Tabs survived Escape until its watchdog"
+                eventually("global shortcut after cancelling synced list", selected)
+                synced_replies.write_text(f"{snapshot} {action}")
+                enter()
+
+            if which is None:
+                if snapshot == "synced-tabs-empty":
+                    eventually("settled empty synced list", lambda: empty() and not warning())
+                else:
+                    eventually("denied synced list", lambda: warning() and not selected())
+                    assert not empty(), "denied synced list declared empty"
+                run("wtype", "-k", "Escape")
+                change_query("Synced Tabs", live["title"])
+                eventually("live tab remains usable", lambda: selected() and not warning())
+                args = ["focus", live["tab_ref"]]
+            elif which.endswith("device"):
+                run("wtype", "Chrome on Phone")
+                eventually("two device rows with identical names", lambda: selected() and second_title())
+                if which == "second device":
+                    run("wtype", "-k", "Down")
+                run("wtype", "-k", "Return", "Notebook")
+                eventually("one matching tab in the chosen device scope", lambda: selected() and not second_title())
+                # The two profile-scoped devices can arrive in either order.
+                args = None
+            else:
+                run("wtype", "~")
+                eventually("no matching synced URL", lambda: not selected() and (empty() or warning()))
+                change_query("~", which)
+                eventually("usable matching synced URL", lambda: selected()
+                           and bool(warning()) == (snapshot != "synced-tabs"))
+                args = ["open-synced", references[which], "--json"]
+            run("wtype", "-k", "Return")
+            _, stderr = proc.communicate(timeout=6)
+            assert (proc.returncode, stderr.strip()) == (int(bool(error)), error)
+            recorded = seen()
+            if args is None:
+                args = recorded[-1]["args"]
+                assert len(args) == 3 and args[0] == "open-synced" and args[2] == "--json", args
+                opened_devices.add(args[1])
+            assert recorded == [*expected, {"args": args, "exclusive": False}], recorded
+        assert opened_devices == set(references.values()), opened_devices
+        print("Synthetic chromectl Synced Tabs: on-demand listing, distinct same-name devices, "
+              "mixed/empty/denied lists, and one exact local open after release; stale and timeout bounded.",
               flush=True)
 
     def clipboard(output, receiver_log):
@@ -720,6 +823,7 @@ def test(cue, runtime):
         chrome_overflow(second, hidden_dest)
         stile("--no-warp", "focus", "--window", neighbor)
         recently_closed(other)
+        synced_tabs(other)
         clipboard(other, peer_log)
     finally:
         if display is not None:

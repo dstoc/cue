@@ -57,7 +57,7 @@ def write_probe(path, binary, evidence):
 import json, pathlib, subprocess, sys
 args = sys.argv[1:]
 focus = len(args) > 1 and args[0] == "focus"
-sessions = args[:1] in (["recent"], ["restore"])
+sessions = args[:1] in (["recent"], ["restore"], ["synced-tabs"], ["open-synced"])
 if focus:
     with (pathlib.Path({str(evidence)!r}) / "focus-refs").open("a") as trace:
         print(json.dumps(args[1]), file=trace)
@@ -79,7 +79,9 @@ if sessions:
     record = {{"args": args, "exclusive": exclusive, "exit": result.returncode,
                "error": payload.get("error", {{}}).get("code"), "warnings": [
                    [w["profile_id"], w["code"]] for w in payload.get("warnings", [])]}}
-    if args[0] == "restore":
+    if args[0] == "synced-tabs" and result.returncode == 0:
+        record["count"] = len(payload["tabs"])
+    if args[0] in ("restore", "open-synced"):
         record["receipt"] = payload
     with (pathlib.Path({str(evidence)!r}) / "sessions").open("a") as trace:
         print(json.dumps(record), file=trace)

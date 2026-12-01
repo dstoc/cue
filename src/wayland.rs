@@ -3,12 +3,12 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
-use crate::providers::{CLIPBOARD, Jobs, Source};
+use crate::providers::{CLIPBOARD, Jobs, RECENT, SYNCED, Source};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
-    adapters::{Error as AdapterError, recent, richclip},
+    adapters::{Error as AdapterError, recent, richclip, synced},
     palette::{Effect, Icon, Palette, Ticket},
     render,
 };
@@ -65,8 +65,16 @@ pub fn run() -> Result<Effect> {
     palette.add_on_demand_scope(
         Source::Recent.id(),
         recent::SCOPE,
+        "",
         Icon::Tab,
         "No recently closed tabs or windows",
+    );
+    palette.add_on_demand_scope(
+        SYNCED,
+        synced::SCOPE,
+        "Tabs on other devices",
+        Icon::Tab,
+        "No synced tabs available",
     );
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
@@ -86,7 +94,7 @@ pub fn run() -> Result<Effect> {
         exit: None,
         input_error: None,
         restore: None,
-        recent: None,
+        scope_job: None,
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -144,7 +152,7 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
-    recent: Option<(RegistrationToken, Jobs)>,
+    scope_job: Option<(RegistrationToken, Jobs)>,
 }
 
 impl Overlay {
@@ -174,9 +182,18 @@ impl Overlay {
             Effect::Stay => {}
             Effect::LoadScope(ticket) => {
                 let mut job = Jobs::default();
-                let source = Source::Recent;
+                let source = match ticket.provider() {
+                    RECENT => Source::Recent,
+                    SYNCED => Source::Synced,
+                    _ => {
+                        self.palette
+                            .finish_snapshot(ticket, Err(cue::palette::LoadError::Unavailable));
+                        self.dirty = true;
+                        return;
+                    }
+                };
                 match self.watch_snapshot(source, ticket, &mut job) {
-                    Ok(token) => self.recent = Some((token, job)),
+                    Ok(token) => self.scope_job = Some((token, job)),
                     Err(_) => {
                         let failure = source.unavailable();
                         self.palette.finish_snapshot_with_notice(
@@ -188,7 +205,7 @@ impl Overlay {
                 }
             }
             Effect::CloseScope => {
-                if let Some((token, job)) = self.recent.take() {
+                if let Some((token, job)) = self.scope_job.take() {
                     self.handle.remove(token);
                     drop(job);
                 }

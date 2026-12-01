@@ -1,6 +1,7 @@
 """Drive Cue on River and the producer's disposable Chrome consent UI on private Xvfb."""
 import json
 import runpy
+import subprocess
 
 from chrome_handoff import wait, write_probe
 
@@ -11,6 +12,12 @@ def exercise(args, root, binary, runtime, evidence, exit_file, children, run, st
     chrome_root.mkdir(mode=0o700)
     f = upstream["Fixture"](chrome_root, binary, args.browser.resolve(), children)
     f.env["XDG_RUNTIME_DIR"] = str(runtime)
+    # The producer's consent controls are inspected on this test's private accessibility bus.
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
+                    "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+                    "org.a11y.Status", "IsEnabled", "<true>"], check=True, stdout=subprocess.DEVNULL)
+    upstream["pyatspi"].Registry.getDesktop(0)
+    f.env["ACCESSIBILITY_ENABLED"] = "1"
     # Cue and both native hosts use the same unmodified, fixture-owned executable.
     write_probe(root / "bin/chromectl", f.cli, evidence)
 
@@ -21,18 +28,20 @@ def exercise(args, root, binary, runtime, evidence, exit_file, children, run, st
     def state():
         return stile("get", "state")["exclusive_layer_focus"]
 
-    def open_scope():
+    def open_scope(title="Recently Closed", command="recent"):
         exit_file.unlink(missing_ok=True)
         (evidence / "list").unlink(missing_ok=True)
         start = len(records())
         run("wtype", "-k", "F8")
         wait("Cue held exclusive focus", state)
         wait("Cue listed live tabs", lambda: (evidence / "list").exists())
-        assert len(records()) == start, "Recent sessions were queried before entering the scope"
-        run("wtype", "-d", "15", "Recently Closed", "-k", "Return")
-        wait("Cue requested recently closed entries", lambda: len(records()) > start)
+        assert len(records()) == start, "Session data was queried before entering its scope"
+        run("wtype", "-d", "15", title)
+        assert len(records()) == start, "Global typing queried session data"
+        run("wtype", "-k", "Return")
+        wait("Cue requested " + title, lambda: len(records()) > start)
         listed, = records()[start:]
-        assert listed["args"] == ["recent", "--json"] and listed["exclusive"] is True
+        assert listed["args"] == [command, "--json"] and listed["exclusive"] is True
         return start, listed
 
     def finished():
@@ -134,3 +143,8 @@ def exercise(args, root, binary, runtime, evidence, exit_file, children, run, st
     f.error("permission_denied", "--profile", beta, "recent", "--json")
     print("Cue restored the selected Alpha Twin, then the whole two-tab Alpha window. "
           "Both restores ran after overlay release. Beta and the later Alpha decoy stayed untouched.", flush=True)
+
+    from chrome_synced import check_consent
+    toolbar = runpy.run_path(str(args.recent_sessions.with_name("live-toolbar.py")))
+    check_consent(f, toolbar["ChromeUI"](f.desktop), (alpha, a_window), (beta, b_window),
+                  open_scope, records, run, finished)

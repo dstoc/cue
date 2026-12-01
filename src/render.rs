@@ -156,7 +156,7 @@ fn item_icon(ctx: &Context, item: &Item, x: f64, y: f64) -> Result<(), cairo::Er
             ctx.line_to(9.5, 16.0);
         }
     }
-    if matches!(item.primary, Action::Scope(_)) {
+    if matches!(item.primary, Action::Scope(_) | Action::EnterGroup) {
         ctx.move_to(21.0, 6.5);
         ctx.line_to(24.0, 10.0);
         ctx.line_to(21.0, 13.5);

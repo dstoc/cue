@@ -13,6 +13,8 @@ struct Key {
 pub enum Action {
     Dismiss,
     Scope(String),
+    /// Narrow the provider snapshot to the selected group row's ID.
+    EnterGroup,
     Run(String),
 }
 
@@ -79,6 +81,12 @@ pub struct Ticket {
     generation: u64,
 }
 
+impl Ticket {
+    pub fn provider(self) -> &'static str {
+        self.provider
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadError {
     TimedOut,
@@ -123,7 +131,12 @@ impl Snapshot {
 enum Scope {
     #[default]
     Global,
-    Provider(&'static str, String),
+    Provider {
+        source: &'static str,
+        name: String,
+        // The root of an on-demand source includes every group in its snapshot.
+        group: Option<String>,
+    },
     Actions(Key),
 }
 
@@ -131,7 +144,9 @@ impl Scope {
     fn includes(&self, provider: &str, scope: &str) -> bool {
         match self {
             Self::Global => true,
-            Self::Provider(source, name) => *source == provider && name == scope,
+            Self::Provider { source, group, .. } => {
+                *source == provider && group.as_ref().is_none_or(|key| key == scope)
+            }
             Self::Actions(_) => false,
         }
     }
@@ -176,12 +191,14 @@ impl Palette {
         &mut self,
         provider: &'static str,
         label: &str,
+        subtitle: &str,
         icon: Icon,
         empty_message: &'static str,
     ) {
         let selected = self.pinned_key();
         let mut shortcut = Item::new("scope", label, "", Action::Scope(label.into()));
         shortcut.icon = icon;
+        shortcut.subtitle = subtitle.into();
         self.sources.entry(provider).or_default().on_demand = Some(OnDemand {
             shortcut,
             empty_message,
@@ -247,7 +264,9 @@ impl Palette {
                 .iter()
                 .filter_map(|(provider, source)| match &self.frame.scope {
                     Scope::Global if source.on_demand.is_none() => source.notice,
-                    Scope::Provider(current, _) if current == provider => source.notice,
+                    Scope::Provider {
+                        source: current, ..
+                    } if current == provider => source.notice,
                     _ => None,
                 });
         // The compact header gives the user's last action priority over background warnings.
@@ -262,7 +281,7 @@ impl Palette {
                 .sources
                 .values()
                 .any(|source| source.on_demand.is_none() && source.pending.is_some()),
-            Scope::Provider(provider, _) => self.sources[provider].pending.is_some(),
+            Scope::Provider { source, .. } => self.sources[source].pending.is_some(),
             Scope::Actions(_) => false,
         }
     }
@@ -271,8 +290,12 @@ impl Palette {
         if !self.matches.is_empty() || self.loading() {
             return None;
         }
-        if let Scope::Provider(provider, _) = self.frame.scope
-            && let Some(deferred) = &self.sources[provider].on_demand
+        if let Scope::Provider {
+            source,
+            group: None,
+            ..
+        } = self.frame.scope
+            && let Some(deferred) = &self.sources[source].on_demand
         {
             if self.notices().next().is_some() {
                 return None;
@@ -287,7 +310,7 @@ impl Palette {
     pub fn scope_label(&self) -> Option<&str> {
         match &self.frame.scope {
             Scope::Global => None,
-            Scope::Provider(_, name) => Some(name),
+            Scope::Provider { name, .. } => Some(name),
             Scope::Actions(_) => Some("Actions"),
         }
     }
@@ -314,12 +337,24 @@ impl Palette {
             Action::Scope(name) => {
                 let load = self.frame.scope == Scope::Global
                     && self.sources[target.provider].on_demand.is_some();
-                self.enter(Scope::Provider(target.provider, name.clone()));
+                self.enter(Scope::Provider {
+                    source: target.provider,
+                    name: name.clone(),
+                    group: (!load).then(|| name.clone()),
+                });
                 if load {
                     Effect::LoadScope(self.start_snapshot(target.provider))
                 } else {
                     Effect::Stay
                 }
+            }
+            Action::EnterGroup => {
+                self.enter(Scope::Provider {
+                    source: target.provider,
+                    name: item.title.clone(),
+                    group: Some(item.id.clone()),
+                });
+                Effect::Stay
             }
             Action::Run(action) => Effect::Run {
                 provider: target.provider,
@@ -334,7 +369,9 @@ impl Palette {
         if let Some((frame, selected)) = self.history.pop() {
             let mut effect = Effect::Stay;
             if frame.scope == Scope::Global
-                && let Scope::Provider(provider, _) = self.frame.scope
+                && let Scope::Provider {
+                    source: provider, ..
+                } = self.frame.scope
             {
                 let source = self.sources.get_mut(provider).unwrap();
                 if source.on_demand.is_some() {

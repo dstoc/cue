@@ -11,7 +11,7 @@ use std::{
 
 use calloop::channel::{self, Channel};
 use cue::{
-    adapters::{Error, chrome, recent, richclip},
+    adapters::{Error, chrome, recent, richclip, synced},
     command::{CommandError, capture},
     palette::{Icon, Item, LoadError},
     stile,
@@ -69,6 +69,7 @@ fn richclip_command(args: &[&str], limit: usize, cancel: &AtomicBool) -> Result<
 
 pub const CLIPBOARD: &str = "clipboard";
 pub const RECENT: &str = "recent";
+pub const SYNCED: &str = "synced";
 
 #[derive(Clone, Copy)]
 pub enum Source {
@@ -76,6 +77,7 @@ pub enum Source {
     Chrome,
     Clipboard,
     Recent,
+    Synced,
 }
 
 pub struct Snapshot {
@@ -84,7 +86,7 @@ pub struct Snapshot {
 }
 
 impl Source {
-    /// Start these providers when Cue opens. Recent is loaded on entry to its scope.
+    /// Start these providers when Cue opens. User-entered Chrome scopes load separately.
     pub const ALL: [Self; 4] = [
         Self::Stile(stile::Source::Windows),
         Self::Stile(stile::Source::Workspaces),
@@ -98,6 +100,7 @@ impl Source {
             Self::Chrome => "chrome",
             Self::Clipboard => CLIPBOARD,
             Self::Recent => RECENT,
+            Self::Synced => SYNCED,
         }
     }
 
@@ -113,6 +116,7 @@ impl Source {
                 Self::Chrome => Some(chrome::load_error(error)),
                 Self::Clipboard => Some(richclip::load_error(error)),
                 Self::Recent => Some(recent::list_error(error)),
+                Self::Synced => Some(synced::list_error(error)),
             },
         }
     }
@@ -149,6 +153,17 @@ impl Source {
                     Err(error) => self.failed(error),
                 }
             }
+            Self::Synced => {
+                match chromectl(&synced::LIST_ARGS, 32 * 1024 * 1024, cancel)
+                    .and_then(|out| synced::list(out.status.code(), &out.stdout))
+                {
+                    Ok(list) => Snapshot {
+                        rows: Ok(list.items),
+                        notice: list.notice,
+                    },
+                    Err(error) => self.failed(error),
+                }
+            }
             Self::Recent => {
                 match chromectl(&recent::LIST_ARGS, 32 * 1024 * 1024, cancel)
                     .and_then(|out| recent::list(out.status.code(), &out.stdout))
@@ -166,7 +181,7 @@ impl Source {
             Source::Stile(stile::Source::Workspaces) => Icon::Workspace,
             Source::Chrome => Icon::Tab,
             Source::Clipboard => Icon::Clipboard,
-            Source::Recent => return snapshot, // Each entry has a tab or window icon.
+            Source::Recent | Source::Synced => return snapshot, // The adapter assigns per-row icons.
         };
         if let Ok(items) = &mut snapshot.rows {
             for item in items {
@@ -198,6 +213,13 @@ impl Source {
                     .map_err(chrome::focus_error)
             }
             Self::Clipboard => Err("clipboard items cannot be focused"),
+            Self::Synced => {
+                let args = synced::open_args(id).map_err(synced::open_error)?;
+                let out = chromectl(&args, 64 * 1024, &cancelled).map_err(synced::open_error)?;
+                synced::opened(out.status.code(), &out.stdout)
+                    .map(|()| None)
+                    .map_err(synced::open_error)
+            }
             Self::Recent => {
                 let args = recent::restore_args(id).map_err(recent::restore_error)?;
                 let out = chromectl(&args, 64 * 1024, &cancelled).map_err(recent::restore_error)?;
@@ -262,8 +284,10 @@ pub fn activate(
     id: &str,
     action: &str,
 ) -> Result<Option<&'static str>, &'static str> {
-    if provider == RECENT && action == "restore" {
-        return Source::Recent.activate(id, action);
+    match (provider, action) {
+        (RECENT, "restore") => return Source::Recent.activate(id, action),
+        (SYNCED, "open-synced") => return Source::Synced.activate(id, action),
+        _ => {}
     }
     Source::ALL
         .into_iter()

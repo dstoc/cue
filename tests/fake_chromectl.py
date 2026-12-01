@@ -38,16 +38,19 @@ runtime = Path(os.environ["XDG_RUNTIME_DIR"])
 fixtures = Path(__file__).resolve().parent / "fixtures" / "chromectl-v1"
 tabs, focus = (runtime / "chrome-replies").read_text().split()
 recent, restore = (runtime / "recent-replies").read_text().split()
+synced, opened = (runtime / "synced-replies").read_text().split()
 args = sys.argv[1:]
 call = {"args": args}
 reply = "unsupported"
-if args in (["tabs", "--json"], ["recent", "--json"]):
-    reply = tabs if args[0] == "tabs" else recent
-elif len(args) == 2 and args[0] in ("focus", "restore"):
-    # Sample the real compositor at entry to either terminal Chrome action.
+lists = {"tabs": tabs, "recent": recent, "synced-tabs": synced}
+if len(args) == 2 and args[1] == "--json" and args[0] in lists:
+    reply = lists[args[0]]
+elif (len(args) == 2 and args[0] in ("focus", "restore")
+      or len(args) == 3 and args[0] == "open-synced" and args[2] == "--json"):
+    # Sample the real compositor at entry to the terminal Chrome action.
     state = subprocess.check_output(["stile", "get", "state"], timeout=1)
     call["exclusive"] = json.loads(state)["result"]["exclusive_layer_focus"]
-    reply = focus if args[0] == "focus" else restore
+    reply = {"focus": focus, "restore": restore, "open-synced": opened}[args[0]]
 
 with (runtime / "chrome-calls").open("a") as log:
     print(json.dumps(call), file=log)
@@ -57,8 +60,8 @@ if reply == "oversized-tabs":
     oversized_tabs(runtime)
     sys.exit(0)
 if reply == "hang":
-    if args == ["recent", "--json"]:
-        (runtime / "recent-list-pid").write_text(str(os.getpid()))
+    if args in (["recent", "--json"], ["synced-tabs", "--json"]):
+        (runtime / f"{args[0]}-list-pid").write_text(str(os.getpid()))
     time.sleep(12)
     sys.exit(1)
 if reply == "oversized-recent":

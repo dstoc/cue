@@ -105,6 +105,31 @@ sys.exit(result.returncode)
     path.chmod(0o755)
 
 
+def send_and_observe(run, tabs, token, before):
+    run("wtype", "-d", "20", token)
+    def receiver():
+        rows = tabs()
+        seen = {}
+        for name, row in rows.items():
+            title = before[name]["title"]
+            if row["title"] != title:
+                prefix = title if " / " in title else title + " / "
+                assert row["title"].startswith(prefix), f"Unexpected title change in {name}"
+                suffix = row["title"][len(prefix):]
+                assert suffix and token.startswith(suffix), f"Unexpected keys in {name}"
+                seen[name] = suffix
+        assert len(seen) <= 1, f"Keyboard token reached multiple pages: {list(seen)}"
+        if seen:
+            name, keys = next(iter(seen.items()))
+            if keys == token:
+                return name
+        return None
+    received = wait("one page received the complete trusted DOM token", receiver)
+    assert receiver() == received, "Keyboard receipt changed on the next snapshot"
+    print(f"Trusted DOM token {token} reached {received} only.", flush=True)
+    return received
+
+
 def test(args, root):
     root = root.resolve()
     desktop_container = args.desktop_container
@@ -253,7 +278,8 @@ def test(args, root):
         # window oracle separately; Cue gets no mapping from the oracle.
         socket = runtime / "cue-stile.sock"
         mutations, stile_reads = children.enter_context(trace_stile(
-            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus"))
+            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus",
+            drop_size_read=evidence / "drop-size-read" if args.case == "dimensions" else None))
         config = root / "stile.toml"
         exit_file = evidence / "cue-exit"
         launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
@@ -274,7 +300,7 @@ def test(args, root):
             return
         if args.case == "dimensions":
             from chrome_dimensions import exercise
-            exercise(binary, browser, run, stile, source_output, target_output)
+            exercise(binary, browser, run, stile, tabs, source_output, target_output, evidence, exit_file, mutations)
             return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
@@ -495,32 +521,8 @@ def test(args, root):
         print(f"Chrome acknowledged the request for window {target['window_id']} in profile "
               f"{target['profile_id']} after activating tab {target['tab_id']}.", flush=True)
 
-        def send_and_observe(token, before):
-            run("wtype", "-d", "20", token)
-            def receiver():
-                rows = tabs()
-                seen = {}
-                for name, row in rows.items():
-                    title = before[name]["title"]
-                    if row["title"] != title:
-                        prefix = title if " / " in title else title + " / "
-                        assert row["title"].startswith(prefix), f"Unexpected title change in {name}"
-                        suffix = row["title"][len(prefix):]
-                        assert suffix and token.startswith(suffix), f"Unexpected keys in {name}"
-                        seen[name] = suffix
-                assert len(seen) <= 1, f"Keyboard token reached multiple pages: {list(seen)}"
-                if seen:
-                    name, keys = next(iter(seen.items()))
-                    if keys == token:
-                        return name
-                return None
-            received = wait("one page received the complete trusted DOM token", receiver)
-            assert receiver() == received, "Keyboard receipt changed on the next snapshot"
-            print(f"Trusted DOM token {token} reached {received} only.", flush=True)
-            return received
-
         # Observe automatic delivery before any further activation, pointer or focus command.
-        received = send_and_observe("k" + secrets.token_hex(4), before)
+        received = send_and_observe(run, tabs, "k" + secrets.token_hex(4), before)
         refs = (evidence / "focus-refs").read_text().splitlines()
         assert [json.loads(ref) for ref in refs] == [target["tab_ref"]], "Unexpected focus invocation"
         if expect_focus:
@@ -539,7 +541,7 @@ def test(args, root):
             live_ref = browser_observation()[target_identity]["window_ref"]
             assert live_ref == target_ref
             stile("--no-warp", "focus", "--window", known[live_ref])
-            assert send_and_observe("g" + secrets.token_hex(4), before) == target["title"]
+            assert send_and_observe(run, tabs, "g" + secrets.token_hex(4), before) == target["title"]
             print("Separate known-target control: Stile's exact window ID redirected the trusted key.", flush=True)
         if args.strict_key_delivery:
             # Diagnostic only. The fixture recorded the Stile ID when it created the window.
@@ -548,7 +550,7 @@ def test(args, root):
                 print(f"Explicit ID diagnostic: Stile window {target_window} on {target_output['name']}.",
                       flush=True)
                 stile("--no-warp", "focus", "--window", target_window)
-                assert send_and_observe("d" + secrets.token_hex(4), before) == target["title"]
+                assert send_and_observe(run, tabs, "d" + secrets.token_hex(4), before) == target["title"]
                 print("Explicit ID diagnostic passed.", flush=True)
             except Exception as diagnostic_error:
                 print(f"Explicit ID diagnostic failed: {diagnostic_error}", flush=True)

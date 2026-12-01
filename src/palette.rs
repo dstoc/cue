@@ -1,53 +1,307 @@
-/// The query, matching rows, and visible selection for one invocation of Cue.
-pub struct Palette {
-    titles: Vec<String>,
-    matches: Vec<usize>,
+mod search;
+
+use std::collections::{BTreeMap, HashSet};
+
+/// IDs are opaque to the palette. Two providers can use the same local ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key {
+    provider: &'static str,
+    id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Dismiss,
+    Scope(String),
+    Run(String),
+}
+
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub scope: String,
+    pub subtitle: String,
+    pub metadata: Vec<String>,
+    pub primary: Action,
+    pub alternatives: Vec<(String, Action)>,
+}
+
+impl Item {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        scope: impl Into<String>,
+        primary: Action,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            scope: scope.into(),
+            subtitle: String::new(),
+            metadata: Vec::new(),
+            primary,
+            alternatives: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Stay,
+    Dismiss,
+    Run {
+        provider: &'static str,
+        id: String,
+        action: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    provider: &'static str,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    TimedOut,
+    Unavailable,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    pending: Option<Ticket>,
+    items: Vec<Item>,
+}
+
+#[derive(Default, PartialEq)]
+enum Scope {
+    #[default]
+    Global,
+    Provider(&'static str, String),
+    Actions(Key),
+}
+
+impl Scope {
+    fn includes(&self, provider: &str, scope: &str) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Provider(source, name) => *source == provider && name == scope,
+            Self::Actions(_) => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Frame {
+    scope: Scope,
     query: String,
     caret: usize,
     selected: usize,
     first: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Row {
+    Result(&'static str, usize),
+    Alternative(&'static str, usize),
+}
+
+#[derive(Default)]
+pub struct Palette {
+    sources: BTreeMap<&'static str, Snapshot>,
+    generation: u64,
+    frame: Frame,
+    history: Vec<(Frame, Option<Key>)>,
+    menu: Vec<Item>,
+    matches: Vec<Row>,
     capacity: usize,
 }
 
 impl Palette {
-    pub fn new(titles: Vec<String>) -> Self {
-        Self {
-            matches: (0..titles.len()).collect(),
-            titles,
-            query: String::new(),
-            caret: 0,
-            selected: 0,
-            first: 0,
-            capacity: 0,
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn start_snapshot(&mut self, provider: &'static str) -> Ticket {
+        self.generation += 1;
+        let ticket = Ticket {
+            provider,
+            generation: self.generation,
+        };
+        self.sources.entry(provider).or_default().pending = Some(ticket);
+        ticket
+    }
+
+    /// A reply, timeout, or failure settles its ticket once. A later reply for
+    /// an older request cannot clear or replace a newer snapshot.
+    pub fn finish_snapshot(&mut self, ticket: Ticket, rows: Result<Vec<Item>, LoadError>) -> bool {
+        let selected = self.selected_key();
+        let Some(source) = self.sources.get_mut(ticket.provider) else {
+            return false;
+        };
+        if source.pending != Some(ticket) {
+            return false;
+        }
+        source.pending = None;
+        let mut ids = HashSet::new();
+        source.items = rows
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| ids.insert(item.id.clone()))
+            .collect();
+        self.refresh(selected);
+        true
+    }
+
+    pub fn loading(&self) -> bool {
+        match &self.frame.scope {
+            Scope::Global => self.sources.values().any(|source| source.pending.is_some()),
+            Scope::Provider(provider, _) => self.sources[provider].pending.is_some(),
+            Scope::Actions(_) => false,
         }
     }
 
-    pub fn sample() -> Self {
-        Self::new((1..=24).map(|n| format!("Sample {n:02}")).collect())
+    pub fn scope_label(&self) -> Option<&str> {
+        match &self.frame.scope {
+            Scope::Global => None,
+            Scope::Provider(_, name) => Some(name),
+            Scope::Actions(_) => Some("Actions"),
+        }
+    }
+
+    pub fn activate(&mut self, alternatives: bool) -> Effect {
+        let Some(key) = self.selected_key() else {
+            return Effect::Stay;
+        };
+        let item = self.selected_item().unwrap();
+        if alternatives {
+            if !item.alternatives.is_empty() {
+                self.enter(Scope::Actions(key));
+            }
+            return Effect::Stay;
+        }
+        let target = match &self.frame.scope {
+            Scope::Actions(target) => target.clone(),
+            _ => key,
+        };
+        match &item.primary {
+            Action::Dismiss => Effect::Dismiss,
+            Action::Scope(name) => {
+                self.enter(Scope::Provider(target.provider, name.clone()));
+                Effect::Stay
+            }
+            Action::Run(action) => Effect::Run {
+                provider: target.provider,
+                id: target.id,
+                action: action.clone(),
+            },
+        }
+    }
+
+    pub fn back(&mut self) -> Effect {
+        if let Some((frame, selected)) = self.history.pop() {
+            self.frame = frame;
+            self.refresh(selected);
+            Effect::Stay
+        } else {
+            Effect::Dismiss
+        }
+    }
+
+    fn enter(&mut self, scope: Scope) {
+        let selected = self.selected_key();
+        let old = std::mem::replace(
+            &mut self.frame,
+            Frame {
+                scope,
+                ..Frame::default()
+            },
+        );
+        self.history.push((old, selected));
+        self.refresh(None);
     }
 
     pub fn query(&self) -> &str {
-        &self.query
+        &self.frame.query
+    }
+    pub fn caret(&self) -> usize {
+        self.frame.caret
     }
 
-    /// Byte offset on a UTF-8 character boundary in the query.
-    pub fn caret(&self) -> usize {
-        self.caret
+    fn row(&self, row: Row) -> &Item {
+        match row {
+            Row::Result(provider, index) => &self.sources[provider].items[index],
+            Row::Alternative(_, index) => &self.menu[index],
+        }
+    }
+
+    fn identity(&self, row: Row) -> (&'static str, &str) {
+        let provider = match row {
+            Row::Result(provider, _) | Row::Alternative(provider, _) => provider,
+        };
+        (provider, &self.row(row).id)
+    }
+
+    fn selected_key(&self) -> Option<Key> {
+        let (provider, id) = self.identity(*self.matches.get(self.frame.selected)?);
+        Some(Key {
+            provider,
+            id: id.to_owned(),
+        })
+    }
+
+    pub fn selected_item(&self) -> Option<&Item> {
+        self.matches
+            .get(self.frame.selected)
+            .map(|&row| self.row(row))
     }
 
     pub fn selected_title(&self) -> Option<&str> {
-        self.matches
-            .get(self.selected)
-            .map(|&row| self.titles[row].as_str())
+        self.selected_item().map(|item| item.title.as_str())
     }
 
-    pub fn visible_rows(&self) -> impl Iterator<Item = (&str, bool)> {
+    pub fn visible_items(&self) -> impl Iterator<Item = (&Item, bool)> {
         self.matches
             .iter()
             .enumerate()
-            .skip(self.first)
+            .skip(self.frame.first)
             .take(self.capacity)
-            .map(|(i, &row)| (self.titles[row].as_str(), i == self.selected))
+            .map(|(i, &row)| (self.row(row), i == self.frame.selected))
+    }
+
+    pub fn visible_rows(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.visible_items()
+            .map(|(item, selected)| (item.title.as_str(), selected))
+    }
+
+    fn refresh(&mut self, selected: Option<Key>) {
+        self.menu.clear();
+        if let Scope::Actions(target) = &self.frame.scope
+            && let Some(item) = self.sources[target.provider]
+                .items
+                .iter()
+                .find(|i| i.id == target.id)
+        {
+            self.menu = item
+                .alternatives
+                .iter()
+                .map(|(label, action)| Item::new(label, label, "", action.clone()))
+                .collect();
+        }
+        self.matches = self.ranked(selected.as_ref());
+        self.frame.selected = selected
+            .and_then(|key| {
+                self.matches
+                    .iter()
+                    .position(|&row| self.identity(row) == (key.provider, key.id.as_str()))
+            })
+            .unwrap_or(0);
+        self.reveal_selection();
+    }
+
+    fn filter(&mut self) {
+        self.refresh(self.selected_key());
     }
 
     pub fn set_capacity(&mut self, visible_rows: usize) {
@@ -56,7 +310,8 @@ impl Palette {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        self.selected = self
+        self.frame.selected = self
+            .frame
             .selected
             .saturating_add_signed(delta)
             .min(self.matches.len().saturating_sub(1));
@@ -65,9 +320,9 @@ impl Palette {
 
     /// Select a visible row. Return false for empty space below the results.
     pub fn select_visible(&mut self, offset: usize) -> bool {
-        let index = self.first.saturating_add(offset);
+        let index = self.frame.first.saturating_add(offset);
         if offset < self.capacity && index < self.matches.len() {
-            self.selected = index;
+            self.frame.selected = index;
             true
         } else {
             false
@@ -78,83 +333,73 @@ impl Palette {
         if self.capacity == 0 || self.matches.is_empty() {
             return;
         }
-        self.first = self
+        self.frame.first = self
+            .frame
             .first
             .saturating_add_signed(delta)
             .min(self.matches.len().saturating_sub(self.capacity));
         let last = self
+            .frame
             .first
             .saturating_add(self.capacity - 1)
             .min(self.matches.len() - 1);
-        self.selected = self.selected.clamp(self.first, last);
+        self.frame.selected = self.frame.selected.clamp(self.frame.first, last);
     }
 
     pub fn insert(&mut self, text: &str) {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if !text.is_empty() {
-            self.query.insert_str(self.caret, &text);
-            self.caret += text.len();
+            self.frame.query.insert_str(self.frame.caret, &text);
+            self.frame.caret += text.len();
             self.filter();
         }
     }
 
     pub fn move_left(&mut self) {
-        if let Some(previous) = self.query[..self.caret].chars().next_back() {
-            self.caret -= previous.len_utf8();
+        if let Some(previous) = self.frame.query[..self.frame.caret].chars().next_back() {
+            self.frame.caret -= previous.len_utf8();
         }
     }
 
     pub fn move_right(&mut self) {
-        if let Some(next) = self.query[self.caret..].chars().next() {
-            self.caret += next.len_utf8();
+        if let Some(next) = self.frame.query[self.frame.caret..].chars().next() {
+            self.frame.caret += next.len_utf8();
         }
     }
 
     pub fn move_home(&mut self) {
-        self.caret = 0;
+        self.frame.caret = 0;
     }
 
     pub fn move_end(&mut self) {
-        self.caret = self.query.len();
+        self.frame.caret = self.frame.query.len();
     }
 
     pub fn backspace(&mut self) {
-        if self.caret > 0 {
+        if self.frame.caret > 0 {
             self.move_left();
-            self.query.remove(self.caret);
+            self.frame.query.remove(self.frame.caret);
             self.filter();
         }
     }
 
     pub fn delete(&mut self) {
-        if self.caret < self.query.len() {
-            self.query.remove(self.caret);
+        if self.frame.caret < self.frame.query.len() {
+            self.frame.query.remove(self.frame.caret);
             self.filter();
         }
-    }
-
-    fn filter(&mut self) {
-        let old_row = self.matches.get(self.selected).copied();
-        let needle = self.query.to_lowercase();
-        self.matches.clear();
-        self.matches.extend(
-            self.titles
-                .iter()
-                .enumerate()
-                .filter_map(|(row, title)| title.to_lowercase().contains(&needle).then_some(row)),
-        );
-        self.selected = old_row
-            .and_then(|row| self.matches.iter().position(|&i| i == row))
-            .unwrap_or(0);
-        self.reveal_selection();
     }
 
     fn reveal_selection(&mut self) {
         // A zero-height viewport retains the selection until a row fits again.
         let capacity = self.capacity.max(1);
-        self.first = self
+        self.frame.first = self
+            .frame
             .first
             .min(self.matches.len().saturating_sub(capacity))
-            .clamp(self.selected.saturating_sub(capacity - 1), self.selected);
+            .clamp(
+                self.frame.selected.saturating_sub(capacity - 1),
+                self.frame.selected,
+            );
     }
 }

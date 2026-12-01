@@ -226,8 +226,8 @@ def test(cue, runtime):
             initial.save(path / f"river-{output}.png")
             last.save(path / f"river-{output}-scrolled.png")
 
-        run("wtype", "-k", "Escape")
-        restored("left the scrolled Windows scope", outer)
+        run("wtype", "-k", "BackSpace")
+        restored("Backspace restored the parent query and Windows shortcut", outer)
         run("wtype", "-k", "Escape")
         eventually("exclusive focus released", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])

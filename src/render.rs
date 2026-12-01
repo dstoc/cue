@@ -1,4 +1,4 @@
-use crate::palette::Palette;
+use crate::palette::{Action, Icon, Item, Palette};
 use cairo::{Context, FontSlant, FontWeight, LineCap, Operator};
 use std::{
     borrow::Cow,
@@ -108,14 +108,60 @@ fn search(ctx: &Context, palette: &Palette, width: f64) -> Result<(), cairo::Err
     ctx.restore()
 }
 
-fn item_icon(ctx: &Context, x: f64, y: f64) -> Result<(), cairo::Error> {
-    ctx.set_line_width(1.4);
-    rounded(ctx, x, y, 17.0, 19.0, 3.0);
-    ctx.move_to(x + 4.0, y + 6.0);
-    ctx.line_to(x + 13.0, y + 6.0);
-    ctx.move_to(x + 4.0, y + 10.0);
-    ctx.line_to(x + 10.0, y + 10.0);
-    ctx.stroke()
+fn item_icon(ctx: &Context, item: &Item, x: f64, y: f64) -> Result<(), cairo::Error> {
+    ctx.save()?;
+    ctx.translate(x, y);
+    ctx.set_line_width(1.5);
+    ctx.set_line_cap(LineCap::Round);
+    match item.icon {
+        Icon::Clipboard => {
+            rounded(ctx, 2.0, 3.5, 13.0, 15.0, 1.8);
+            ctx.stroke()?;
+            rounded(ctx, 5.0, 1.0, 7.0, 4.5, 1.4);
+            ctx.fill()?;
+            ctx.move_to(5.5, 10.0);
+            ctx.line_to(11.5, 10.0);
+            ctx.move_to(5.5, 13.5);
+            ctx.line_to(9.5, 13.5);
+        }
+        Icon::Tab => {
+            // The browser wheel reads at small sizes without color or a font.
+            ctx.arc(9.0, 10.0, 8.0, 0.0, TAU);
+            ctx.new_sub_path();
+            ctx.arc(9.0, 10.0, 3.5, 0.0, TAU);
+            for _ in 0..3 {
+                ctx.move_to(9.0, 6.5);
+                ctx.line_to(16.2, 6.5);
+                ctx.translate(9.0, 10.0);
+                ctx.rotate(TAU / 3.0);
+                ctx.translate(-9.0, -10.0);
+            }
+        }
+        Icon::Window => {
+            rounded(ctx, 0.5, 3.0, 17.0, 14.0, 2.0);
+            ctx.move_to(1.0, 7.5);
+            ctx.line_to(17.0, 7.5);
+        }
+        Icon::Workspace => {
+            rounded(ctx, 0.5, 3.0, 7.0, 14.0, 1.0);
+            rounded(ctx, 10.5, 3.0, 7.0, 5.5, 1.0);
+            rounded(ctx, 10.5, 11.5, 7.0, 5.5, 1.0);
+        }
+        Icon::Action => {
+            ctx.move_to(2.0, 10.0);
+            ctx.line_to(15.5, 10.0);
+            ctx.move_to(9.5, 4.0);
+            ctx.line_to(15.5, 10.0);
+            ctx.line_to(9.5, 16.0);
+        }
+    }
+    if matches!(item.primary, Action::Scope(_)) {
+        ctx.move_to(21.0, 6.5);
+        ctx.line_to(24.0, 10.0);
+        ctx.line_to(21.0, 13.5);
+    }
+    ctx.stroke()?;
+    ctx.restore()
 }
 
 fn cairo_text(text: &str) -> Cow<'_, str> {
@@ -202,7 +248,7 @@ fn results(
             ctx.fill()?;
         }
         color(ctx, if selected { INK } else { MUTED });
-        item_icon(ctx, 23.0, top + 14.0)?;
+        item_icon(ctx, item, 23.0, top + 14.0)?;
         let detail = if item.subtitle.is_empty() {
             item.metadata.first().map(String::as_str).unwrap_or("")
         } else {
@@ -272,7 +318,7 @@ pub fn draw(
             ctx.rectangle(list + 24.0, f64::from(SEARCH_HEIGHT), w - list - 48.0, h);
             ctx.clip();
             color(ctx, MUTED);
-            item_icon(ctx, list + 24.0, 92.0)?;
+            item_icon(ctx, item, list + 24.0, 92.0)?;
             ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
             ctx.set_font_size(22.0);
             color(ctx, INK);

@@ -41,6 +41,7 @@ Cue has no keyboard-hint footer. While any provider for the current search is st
 ### Navigation
 
 - Up/Down: change selected result.
+- Backspace: delete one character. If the field is empty, a new Backspace press leaves one filter and restores its parent query and selection. At the top level it does nothing.
 - Enter: run the selected result’s primary action, or enter its scope if it is a shortcut.
 - Escape: go back from a nested scope or action menu; close Cue from the top level.
 - Ctrl+Enter: open a searchable palette of actions for the selected result without running its primary action. Enter runs the chosen action. Escape returns to the original query and selection. If the result has no secondary actions, do nothing.
@@ -140,11 +141,11 @@ The top-level search combines matches from all enabled providers in one ranked l
 - Match titles, descriptions, keywords and secondary metadata.
 - Prefer exact and prefix matches.
 - Consider usage frequency and recency.
-- Preserve selection by result identity when new results arrive, so Enter does not unexpectedly run a different action.
+- Highlight the first ranked result on a fresh invocation, even if providers finish out of order. After the user edits the query or selects a row, preserve the selection by identity when providers update.
 - Discard stale search responses.
 - Support provider-specific result limits.
 
-With an empty query at the top level, show a short ranked list of likely picks, drawing on recent Chrome tabs, recent clipboard items, and recently used internal scope shortcuts. Blend suggestions across available providers rather than letting one provider fill the list. Show available items immediately and add later suggestions without moving the current selection. Use provider-supplied recency and keep any palette-owned usage record to internal shortcut IDs and timestamps, not clipboard contents or browsing history.
+With an empty query at the top level, show a short ranked list of likely picks, drawing on recent Chrome tabs, recent clipboard items, and recently used internal scope shortcuts. Blend suggestions across available providers rather than letting one provider fill the list. Show available items immediately. Distinguish tabs, clipboard items, windows and workspaces by icon. Add a chevron to shortcuts that enter a scope. Use provider-supplied recency and keep any palette-owned usage record to internal shortcut IDs and timestamps, not clipboard contents or browsing history.
 
 ## Provider architecture
 

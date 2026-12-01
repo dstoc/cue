@@ -1,6 +1,6 @@
 use cairo::{Context, Format, ImageSurface};
 use cue::{
-    palette::{Action, Item, LoadError, Palette},
+    palette::{Action, Icon, Item, LoadError, Palette},
     render,
 };
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -270,4 +270,52 @@ fn compact_restore_error_replaces_the_background_notice_and_preserves_rows() {
     palette.finish_snapshot(tabs, Ok(Vec::new()));
     let single_notice = Frame::draw(&mut palette, 320, 224, 1.0, "compact-clipboard-error-alone");
     assert_eq!(failed.pixels, single_notice.pixels);
+}
+
+#[test]
+fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
+    let kinds = [
+        (Icon::Tab, "Chrome tab"),
+        (Icon::Clipboard, "Clipboard item"),
+        (Icon::Window, "Window"),
+        (Icon::Workspace, "Workspace"),
+        (Icon::Action, "Action"),
+    ];
+    let mut p = Palette::empty();
+    let ticket = p.start_snapshot("fixture");
+    let mut items: Vec<_> = kinds
+        .into_iter()
+        .map(|(icon, title)| {
+            let mut item = Item::new(title, title, "", Action::Dismiss);
+            item.icon = icon;
+            item
+        })
+        .collect();
+    let mut shortcut = Item::new("scope", "Chrome Tabs", "", Action::Scope("tabs".into()));
+    shortcut.icon = Icon::Tab;
+    items.push(shortcut);
+    p.finish_snapshot(ticket, Ok(items));
+    for (scale, name) in [(1.0, "result-icons"), (1.25, "result-icons-125")] {
+        let mut list_glyphs = std::collections::HashSet::new();
+        let mut preview_glyphs = std::collections::HashSet::new();
+        p.move_selection(isize::MIN);
+        for i in 0..=kinds.len() {
+            let frame = Frame::draw(&mut p, 840, 464, scale, &format!("{name}-{i}"));
+            let mask = |x: u32, y: u32, background: u32| {
+                (0..22)
+                    .flat_map(|dy| (0..27).map(move |dx| (dx, dy)))
+                    .map(|(dx, dy)| frame.pixel(x + dx, y + dy) != background)
+                    .collect::<Vec<_>>()
+            };
+            let list = mask(22, 85 + i as u32 * 48, 0xff455740);
+            let preview = mask(493, 91, 0xff20221d);
+            assert!(list.contains(&true) && preview.contains(&true));
+            assert!(list_glyphs.insert(list), "duplicate result glyph at {i}");
+            assert!(
+                preview_glyphs.insert(preview),
+                "duplicate preview glyph at {i}"
+            );
+            p.move_selection(1);
+        }
+    }
 }

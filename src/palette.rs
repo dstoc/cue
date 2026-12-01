@@ -16,7 +16,18 @@ pub enum Action {
     Run(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Icon {
+    #[default]
+    Action,
+    Tab,
+    Clipboard,
+    Window,
+    Workspace,
+}
+
 pub struct Item {
+    pub icon: Icon,
     pub id: String,
     pub title: String,
     pub scope: String,
@@ -34,6 +45,7 @@ impl Item {
         primary: Action,
     ) -> Self {
         Self {
+            icon: Icon::default(),
             id: id.into(),
             title: title.into(),
             scope: scope.into(),
@@ -99,6 +111,8 @@ struct Frame {
     query: String,
     caret: usize,
     selected: usize,
+    // Before the first interaction, follow the top-ranked suggestion as providers arrive.
+    keep_identity: bool,
     first: usize,
 }
 
@@ -151,7 +165,11 @@ impl Palette {
         rows: Result<Vec<Item>, LoadError>,
         notice: Option<&'static str>,
     ) -> bool {
-        let selected = self.selected_key();
+        let selected = if self.frame.keep_identity {
+            self.selected_key()
+        } else {
+            None
+        };
         let Some(source) = self.sources.get_mut(ticket.provider) else {
             return false;
         };
@@ -248,6 +266,7 @@ impl Palette {
     }
 
     fn enter(&mut self, scope: Scope) {
+        self.frame.keep_identity = true;
         let selected = self.selected_key();
         let old = std::mem::replace(
             &mut self.frame,
@@ -339,6 +358,7 @@ impl Palette {
     }
 
     fn filter(&mut self) {
+        self.frame.keep_identity = true;
         self.action_error = None;
         self.refresh(self.selected_key());
     }
@@ -359,6 +379,9 @@ impl Palette {
     }
 
     fn select(&mut self, index: usize) {
+        if !self.matches.is_empty() {
+            self.frame.keep_identity = true;
+        }
         if self.frame.selected != index {
             self.frame.selected = index;
             self.action_error = None;
@@ -422,12 +445,17 @@ impl Palette {
         self.frame.caret = self.frame.query.len();
     }
 
-    pub fn backspace(&mut self) {
+    /// Returns true when an empty filter was removed.
+    pub fn backspace(&mut self) -> bool {
         if self.frame.caret > 0 {
             self.move_left();
             self.frame.query.remove(self.frame.caret);
             self.filter();
+        } else if self.frame.query.is_empty() && matches!(self.frame.scope, Scope::Provider(..)) {
+            self.back();
+            return true;
         }
+        false
     }
 
     pub fn delete(&mut self) {

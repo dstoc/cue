@@ -269,3 +269,96 @@ fn an_action_menu_cannot_run_a_disappearing_target() {
         run("chrome", "generation-two", "focus")
     );
 }
+
+#[test]
+fn fresh_empty_search_selects_the_first_suggestion_in_either_arrival_order() {
+    for chrome_first in [false, true] {
+        let mut p = Palette::empty();
+        p.set_capacity(8);
+        let chrome = p.start_snapshot("chrome");
+        let clip = p.start_snapshot("clipboard");
+        let windows = p.start_snapshot("windows");
+        let spaces = p.start_snapshot("workspaces");
+        let tabs = || vec![tab("t", "Recent tab")];
+        if chrome_first {
+            p.finish_snapshot(chrome, Ok(tabs()));
+        }
+        for (ticket, title) in [(spaces, "Workspaces"), (windows, "Windows"), (clip, "Clip")] {
+            p.finish_snapshot(ticket, Ok(vec![Item::new("i", title, "", Action::Dismiss)]));
+        }
+        if !chrome_first {
+            assert_eq!(p.selected_title(), Some("Clip"));
+            p.finish_snapshot(chrome, Ok(tabs()));
+        }
+        assert_eq!(p.visible_rows().next(), Some(("Recent tab", true)));
+        assert_eq!(p.activate(false), run("chrome", "t", "focus"));
+    }
+}
+
+#[test]
+fn user_selected_first_row_keeps_its_identity_when_chrome_arrives() {
+    let mut p = Palette::empty();
+    p.set_capacity(8);
+    let windows = p.start_snapshot("windows");
+    let chrome = p.start_snapshot("chrome");
+    p.finish_snapshot(
+        windows,
+        Ok(vec![Item::new("w", "Window", "", Action::Dismiss)]),
+    );
+    assert!(p.select_visible(0));
+    p.finish_snapshot(chrome, Ok(vec![tab("t", "Recent tab")]));
+    assert_eq!(p.selected_title(), Some("Window"));
+    assert_eq!(p.visible_rows().next(), Some(("Recent tab", false)));
+}
+
+#[test]
+fn backspace_pops_one_empty_scope_but_never_dismisses_global_search() {
+    let mut p = Palette::empty();
+    let ticket = p.start_snapshot("chrome");
+    p.finish_snapshot(
+        ticket,
+        Ok(vec![
+            Item::new("a", "Group Alpha", "", Action::Scope("A".into())),
+            Item::new("b", "Group Beta", "", Action::Scope("B".into())),
+            Item::new("sub", "Nested", "B", Action::Scope("Inner".into())),
+            tab("t", "Recent tab"),
+        ]),
+    );
+    p.insert("Group");
+    p.move_selection(1);
+    p.move_left();
+    p.activate(false);
+    p.activate(false);
+    assert_eq!(p.scope_label(), Some("Inner"));
+    p.backspace();
+    assert_eq!(p.scope_label(), Some("B"));
+    assert_eq!(p.selected_title(), Some("Nested"));
+    p.insert("a");
+    p.move_home();
+    p.backspace();
+    assert_eq!(
+        p.query(),
+        "a",
+        "nonempty field at its left edge stays scoped"
+    );
+    p.move_end();
+    p.backspace();
+    assert_eq!(
+        p.scope_label(),
+        Some("B"),
+        "deleting the last character does not pop"
+    );
+    p.backspace();
+    assert_eq!(p.scope_label(), None);
+    assert_eq!(p.query(), "Group");
+    assert_eq!(p.caret(), 4);
+    assert_eq!(p.selected_title(), Some("Group Beta"));
+    let mut global = Palette::empty();
+    global.backspace();
+    assert_eq!(global.scope_label(), None);
+    assert_eq!(
+        global.back(),
+        Effect::Dismiss,
+        "Escape still closes global search"
+    );
+}

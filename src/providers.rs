@@ -13,7 +13,7 @@ use calloop::channel::{self, Channel};
 use cue::{
     adapters::{Error, chrome, richclip},
     command::{CommandError, capture},
-    palette::{Item, LoadError},
+    palette::{Icon, Item, LoadError},
     stile,
 };
 
@@ -113,7 +113,7 @@ impl Source {
     }
 
     fn load(self, cancel: &AtomicBool) -> Snapshot {
-        match self {
+        let mut snapshot = match self {
             Self::Stile(source) => Snapshot {
                 rows: source.load(|args| stile_command(args, cancel)),
                 notice: None,
@@ -144,7 +144,19 @@ impl Source {
                     Err(error) => self.failed(error),
                 }
             }
+        };
+        let icon = match self {
+            Source::Stile(stile::Source::Windows) => Icon::Window,
+            Source::Stile(stile::Source::Workspaces) => Icon::Workspace,
+            Source::Chrome => Icon::Tab,
+            Source::Clipboard => Icon::Clipboard,
+        };
+        if let Ok(items) = &mut snapshot.rows {
+            for item in items {
+                item.icon = icon;
+            }
         }
+        snapshot
     }
 
     pub fn unavailable(self) -> Snapshot {

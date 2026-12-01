@@ -36,24 +36,30 @@ def oversized_tabs(runtime):
 
 runtime = Path(os.environ["XDG_RUNTIME_DIR"])
 fixtures = Path(__file__).resolve().parent / "fixtures" / "chromectl-v1"
-list_reply, focus_reply = (runtime / "chrome-replies").read_text().split()
+tabs, focus = (runtime / "chrome-replies").read_text().split()
+recent, restore = (runtime / "recent-replies").read_text().split()
 args = sys.argv[1:]
 call = {"args": args}
-reply = None
-if args == ["tabs", "--json"]:
-    reply = list_reply
-elif len(args) == 2 and args[0] == "focus":
-    # Observe the real compositor at entry to the fake focus operation.
+reply = "unsupported"
+if args in (["tabs", "--json"], ["recent", "--json"]):
+    reply = tabs if args[0] == "tabs" else recent
+elif len(args) == 2 and args[0] in ("focus", "restore"):
+    # Sample the real compositor at entry to either terminal Chrome action.
     state = subprocess.check_output(["stile", "get", "state"], timeout=1)
     call["exclusive"] = json.loads(state)["result"]["exclusive_layer_focus"]
-    reply = focus_reply
+    reply = focus if args[0] == "focus" else restore
+
 with (runtime / "chrome-calls").open("a") as log:
     print(json.dumps(call), file=log)
-if reply is None:
+if reply == "unsupported":
     sys.exit(2)
 if reply == "oversized-tabs":
     oversized_tabs(runtime)
     sys.exit(0)
+if reply == "hang":
+    # Leave the outcome unknown after dispatch. Cue must bound the call and never repeat it.
+    time.sleep(12)
+    sys.exit(1)
 payload = (fixtures / f"{reply}.json").read_bytes()
 sys.stdout.buffer.write(payload)
 sys.exit(1 if "error" in json.loads(payload) else 0)

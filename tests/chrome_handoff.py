@@ -142,16 +142,16 @@ def test(args, root):
         return argv, child_env
 
     with ExitStack() as children:
-        def start(*args, desktop=True, additional=None, stdin=None, error_log=None):
+        def start(*args, desktop=True, additional=None, stdin=None, error_log=None, stderr=None):
             if desktop and desktop_container:
                 pidfile = root / f"child-{args[0]}.pid"
                 args = ("sh", "-c", 'echo $$ > "$1"; shift; exec "$@"', "runner", pidfile, *args)
             else:
                 pidfile = None
             argv, proc_env = command(args, desktop, additional)
-            log = children.enter_context(error_log.open("wb")) if error_log else subprocess.DEVNULL
+            log = children.enter_context(error_log.open("wb")) if error_log else stderr
             child = subprocess.Popen(argv, env=proc_env, cwd=root, stdin=stdin,
-                                     stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+                                     stdout=subprocess.DEVNULL, stderr=log or subprocess.DEVNULL, start_new_session=True)
             children.callback(stop, child)
             if pidfile:
                 # Terminating a docker exec client does not stop its remote process.
@@ -214,12 +214,12 @@ def test(args, root):
                     assert row["active"] is expected_active[name], f"Unexpected {name} activation"
             return rows
 
-        def browser(profile, names, output, *, connected=True):
+        def browser(profile, names, output, *, connected=True, new_window=False, fragment="", protocol_sink=None):
             workspace = output["visible_workspace"]
             stile("workspace", str(workspace))
             old = {w["id"] for w in stile("get", "windows")}
             browser_env = dict(env, CHROME_USER_DATA_DIR=str(root / profile))
-            if connected:
+            if connected and not new_window:
                 subprocess.run([binary, "install"], env=browser_env, cwd=root, check=True,
                                capture_output=True, timeout=8)
             extension_args = [f"--load-extension={extension}"] if connected else ["--disable-extensions"]
@@ -228,13 +228,15 @@ def test(args, root):
                          "--no-default-browser-check", "--disable-background-networking",
                          "--disable-component-update", "--disable-sync", "--no-proxy-server",
                          "--host-resolver-rules=MAP * ~NOTFOUND", f"--user-data-dir={root / profile}",
-                         *extension_args, *map(synthetic_page, names),
-                         additional={"CHROME_USER_DATA_DIR": str(root / profile)}, desktop=False,
-                         error_log=browser_log)
+                         *extension_args, *(["--new-window"] if new_window else []),
+                         *(synthetic_page(name) + (fragment + name if fragment else "") for name in names),
+                         additional={"CHROME_USER_DATA_DIR": str(root / profile),
+                                     **({"WAYLAND_DEBUG": "client"} if protocol_sink else {})},
+                         desktop=False, error_log=None if protocol_sink else browser_log, stderr=protocol_sink)
 
             def ready():
-                if proc.poll() is not None:
-                    diagnostic = browser_log.read_text(errors="replace")
+                if proc.poll() is not None and not (new_window and proc.returncode == 0):
+                    diagnostic = browser_log.read_text(errors="replace") if browser_log.exists() else ""
                     sandbox = "sandbox" in diagnostic.lower() or "namespace" in diagnostic.lower()
                     raise RuntimeError(f"Chromium exited {proc.returncode} before opening a window"
                                        + (" (sandbox startup failure)" if sandbox else ""))
@@ -252,8 +254,12 @@ def test(args, root):
         # Only the F8-launched process uses the transparent relay. The fixture creates its
         # window oracle separately; Cue gets no mapping from the oracle.
         socket = runtime / "cue-stile.sock"
+        float_actions = []
+        def record_floats(cmd):
+            float_actions.append((cmd, stile("get", "state")["exclusive_layer_focus"]))
         mutations, stile_reads = children.enter_context(trace_stile(
-            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus"))
+            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus",
+            on_floats=record_floats if args.case == "stashed" else None))
         config = root / "stile.toml"
         exit_file = evidence / "cue-exit"
         launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
@@ -271,6 +277,11 @@ def test(args, root):
         if args.recent_sessions:
             from chrome_recent import exercise
             exercise(args, root, binary, runtime, evidence, exit_file, children, run, stile)
+            return
+        if args.case == "stashed":
+            from chrome_stashed import activation_counter, exercise
+            exercise(binary, browser, run, stile, source_output, target_output, evidence, exit_file,
+                     mutations, float_actions, children.enter_context(activation_counter()))
             return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
@@ -561,7 +572,7 @@ if __name__ == "__main__":
     parser.add_argument("--desktop-container",
                         help="Run River, Stile and Cue here. Bind --shared at the same path.")
     parser.add_argument("--shared", type=Path, default=None)
-    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected"),
+    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected", "stashed"),
                         default="cross")
     parser.add_argument("--recent-sessions", type=Path,
                         help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")

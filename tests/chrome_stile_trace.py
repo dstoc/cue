@@ -10,7 +10,7 @@ import time
 
 
 @contextmanager
-def trace_stile(path, upstream, chrome_receipt):
+def trace_stile(path, upstream, chrome_receipt, on_floats=None):
     mutations = []
     reads = []
     connections = itertools.count()
@@ -64,6 +64,8 @@ def trace_stile(path, upstream, chrome_receipt):
                             reads.append(record)
                         if cmd.get("op") == "focus_window":
                             mutations.append((cmd, message.get("warp"), chrome_receipt.is_file()))
+                        if on_floats and cmd.get("op") in ("floats", "restore_float"):
+                            on_floats(cmd)
                         real.sendall(row)
                 finally:
                     try:

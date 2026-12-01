@@ -106,11 +106,12 @@ os.execv(manager, [manager, *args])
                 proc.send_signal(signal.SIGUSR1)
                 eventually("mapped GTK dialog " + names[1],
                            lambda: windows().get(names[1], {}).get("observed_dimensions"))
+            return proc
 
         stile("workspace", str(old_ws))
         surface("Anchor")
         surface("Unrelated")
-        surface("Family", "Prompt")
+        family_process = surface("Family", "Prompt")
         shown = windows()
         ids = {name: w["id"] for name, w in shown.items()}
         assert all(w["workspace"] == old_ws for w in shown.values())
@@ -208,6 +209,18 @@ os.execv(manager, [manager, *args])
                     assert restored[name]["id"] == ids[name]
                     assert restored[name]["workspace"] == new_ws and restored[name]["placement"] == "floating"
                 delivered(target, "Prompt", token)
+            stile("floats", "stash")
+            assert stashed() == family
+            stile("--no-warp", "focus", "--window", ids["Origin"])
+            proc = open_palette()
+            match("Prompt", True)
+            end(family_process)
+            eventually("selected stashed window closed", lambda: stashed() == {"Unrelated"})
+            run("wtype", "-k", "Return")
+            assert proc.wait(timeout=5) == 1
+            assert mutations() == expected and stashed() == {"Unrelated"}
+            delivered("Origin", "Origin", "s4")
+            print("Closing the selected stashed window left the decoy hidden and issued no restore.", flush=True)
         print(f"targeted_float_restore={supported}, two outputs, "
               f"stashed={sorted(stashed())}, Cue actions={mutations()}", flush=True)
 

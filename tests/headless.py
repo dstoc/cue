@@ -64,6 +64,8 @@ def test(cue, runtime):
     env["PATH"] = str(commands) + os.pathsep + env["PATH"]
     replies = runtime / "chrome-replies"
     replies.write_text("tabs focus")
+    recent_replies = runtime / "recent-replies"
+    recent_replies.write_text("unsupported unsupported")
     calls = runtime / "chrome-calls"
     calls.touch()
     children = []
@@ -83,6 +85,19 @@ def test(cue, runtime):
     def frame(output):
         with Image.open(BytesIO(run("grim", "-t", "ppm", "-o", output, "-"))) as image:
             return image.convert("RGB")
+
+    def panel_ink(output):
+        rect = next(o["usable_rect"] for o in stile("get", "outputs") if o["name"] == output)
+        x = rect["x"] + (rect["width"] - 840) // 2
+        y = rect["y"] + (rect["height"] - 464) // 2
+
+        def ink(region, color):
+            # Sample only the requested part of the synthetic palette. Keep all pixels in memory.
+            dx, dy, width, height = region
+            geometry = f"{x + dx},{y + dy} {width}x{height}"
+            with Image.open(BytesIO(run("grim", "-s", "1", "-g", geometry, "-t", "ppm", "-"))) as image:
+                return color_bounds(image.convert("RGB"), color)
+        return ink
 
     def outputs_ready():
         try:
@@ -356,6 +371,106 @@ def test(cue, runtime):
         print(f"Oversized Chrome list: one call; writer reaped {elapsed:.3f}s after crossing 32 MiB; "
               "Stile delivered the next key.", flush=True)
 
+    def recently_closed(output):
+        fixtures = Path(__file__).parent / "fixtures" / "chromectl-v1"
+        sessions = {s["kind"]: s for s in json.loads((fixtures / "recent.json").read_bytes())["sessions"]}
+        live = json.loads((fixtures / "tabs.json").read_bytes())["tabs"][0]
+        shortcut = "Recently Closed"
+        notebook = sessions["tab"]["title"]
+        list_live = {"args": ["tabs", "--json"]}
+        list_recent = {"args": ["recent", "--json"]}
+        ink = panel_ink(output)
+        replies.write_text("tabs focus")
+
+        def selected():
+            return ink((12, 91, 5, 3), "#455740")
+
+        def empty():
+            # Empty-state text appears here only after the active scope finishes loading.
+            return not selected() and ink((22, 91, 78, 18), "#acafa2")
+
+        def warning():
+            return ink((19, 44, 240, 13), "#e5c693")
+
+        def change_query(old, new):
+            run("wtype", *(["-k", "BackSpace"] * len(old)), new)
+
+        timeout = b"cue: Chrome did not answer in time. The entry may already have been restored."
+        stale = b"cue: That recently closed entry is no longer available."
+        for snapshot, reply, kind, error in (
+            ("recent-mixed-permission", "restore-tab", "tab", b""),
+            ("recent-empty", "restore-window", "window", b""),
+            ("recent-partial", "restore-stale-target", "tab", stale),
+            ("recent", "timeout", "tab", timeout),
+            ("recent", "hang", "tab", timeout),
+            ("recent-permission-denied", "unsupported", None, b""),
+            ("unsupported", "unsupported", None, b""),
+        ):
+            recent_replies.write_text(f"{snapshot} {reply}")
+            offset = calls.stat().st_size
+            def seen():
+                return [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()]
+
+            proc = start(cue, env={**env, "PATH": str(commands)}, stderr=subprocess.PIPE)
+            eventually("exclusive keyboard focus for Recently Closed", lambda:
+                       stile("get", "state")["exclusive_layer_focus"])
+            run("wtype", notebook)
+            eventually("closed tab absent from global search", empty)
+            assert seen() == [list_live], seen()
+            expected = [list_live]
+
+            def enter():
+                change_query(notebook, shortcut)
+                eventually("selected Recently Closed shortcut", selected)
+                run("wtype", "-k", "Return")
+                expected.append(list_recent)
+                eventually("one fresh Recent request for scope entry", lambda: seen() == expected)
+
+            enter()
+            if snapshot in ("recent-empty", "recent-mixed-permission"):
+                if snapshot == "recent-empty":
+                    eventually("enabled empty Recently Closed scope", empty)
+                    assert not warning()
+                else:
+                    run("wtype", notebook)
+                    eventually("usable closed tab beside mixed permission warning",
+                               lambda: selected() and warning())
+                # Leave and re-enter the same Cue process after changing the producer.
+                recent_replies.write_text(f"recent {reply}")
+                run("wtype", "-k", "Escape")
+                change_query(shortcut, notebook)
+                eventually("closed tab and warning absent after leaving the scope",
+                           lambda: empty() and not warning())
+                assert seen() == expected
+                enter()
+
+            if kind is None:
+                eventually("unavailable Recent scope", lambda: warning() and not selected())
+                assert not empty(), "An unavailable scope must not announce an empty history"
+                run("wtype", "-k", "Escape")
+                change_query(shortcut, "~")
+                eventually("left Recently Closed warning behind", lambda: empty() and not warning())
+                change_query("~", live["title"])
+                eventually("live tab remains usable", selected)
+                action = ["focus", live["tab_ref"]]
+            else:
+                query = notebook if kind == "tab" else "Closed window"
+                run("wtype", "~")
+                eventually("unmatched query in Recently Closed",
+                           lambda: not selected() and (empty() or warning()))
+                change_query("~", query)
+                eventually(f"selected closed {kind}", selected)
+                assert bool(warning()) == (snapshot == "recent-partial")
+                action = ["restore", sessions[kind]["session_ref"]]
+            run("wtype", "-k", "Return")
+            _, stderr = proc.communicate(timeout=6)
+            assert (proc.returncode, stderr.strip()) == (int(bool(error)), error)
+            assert not stile("get", "state")["exclusive_layer_focus"]
+            assert seen() == [*expected, {"args": action, "exclusive": False}], seen()
+        print("Synthetic chromectl Recent: explicit scope and refresh, partial access, empty and "
+              "unavailable lists, tab/window restore after release, and no repeat after stale or timeout.",
+              flush=True)
+
     def clipboard(output, receiver_log):
         entries = json.loads((Path(__file__).parent / "fixtures" / "richclip-list.json").read_bytes())
         label = entries[0]["label"]
@@ -366,17 +481,7 @@ def test(cue, runtime):
         # Only allow the known Stile CLI, Python, and our two fakes in Cue's PATH.
         # Removing the fake cannot fall through to a real clipboard executable.
         isolated = {**env, "PATH": str(commands)}
-        rect = next(o["usable_rect"] for o in stile("get", "outputs") if o["name"] == output)
-        x = rect["x"] + (rect["width"] - 840) // 2
-        y = rect["y"] + (rect["height"] - 464) // 2
-
-        def ink(region, color):
-            # Inspect only the fixed warning band or the row's left selection inset.
-            # Neither region contains clipboard labels. Keep all pixels in memory.
-            dx, dy, width, height = region
-            geometry = f"{x + dx},{y + dy} {width}x{height}"
-            with Image.open(BytesIO(run("grim", "-s", "1", "-g", geometry, "-t", "ppm", "-"))) as image:
-                return color_bounds(image.convert("RGB"), color)
+        ink = panel_ink(output)
 
         def launch(mode):
             clip_replies.write_text(mode)
@@ -567,6 +672,7 @@ def test(cue, runtime):
         chrome(other)
         chrome_overflow(second, hidden_dest)
         stile("--no-warp", "focus", "--window", neighbor)
+        recently_closed(other)
         clipboard(other, peer_log)
     finally:
         if display is not None:

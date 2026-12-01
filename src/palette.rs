@@ -16,12 +16,25 @@ pub enum Action {
     Run(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Icon {
+    #[default]
+    Action,
+    Tab,
+    Clipboard,
+    Window,
+    Workspace,
+}
+
 pub struct Item {
+    pub icon: Icon,
     pub id: String,
     pub title: String,
     pub scope: String,
     pub subtitle: String,
     pub metadata: Vec<String>,
+    /// Extra preview lines that do not affect labels or search ranking.
+    pub preview_details: Vec<String>,
     pub primary: Action,
     pub alternatives: Vec<(String, Action)>,
 }
@@ -34,11 +47,13 @@ impl Item {
         primary: Action,
     ) -> Self {
         Self {
+            icon: Icon::default(),
             id: id.into(),
             title: title.into(),
             scope: scope.into(),
             subtitle: String::new(),
             metadata: Vec::new(),
+            preview_details: Vec::new(),
             primary,
             alternatives: Vec::new(),
         }
@@ -99,6 +114,8 @@ struct Frame {
     query: String,
     caret: usize,
     selected: usize,
+    // Navigation or activation pins the chosen row while it still matches.
+    keep_identity: bool,
     first: usize,
 }
 
@@ -151,7 +168,7 @@ impl Palette {
         rows: Result<Vec<Item>, LoadError>,
         notice: Option<&'static str>,
     ) -> bool {
-        let selected = self.selected_key();
+        let selected = self.pinned_key();
         let Some(source) = self.sources.get_mut(ticket.provider) else {
             return false;
         };
@@ -211,13 +228,14 @@ impl Palette {
         let Some(key) = self.selected_key() else {
             return Effect::Stay;
         };
-        let item = self.selected_item().unwrap();
         if alternatives {
-            if !item.alternatives.is_empty() {
+            if !self.selected_item().unwrap().alternatives.is_empty() {
                 self.enter(Scope::Actions(key));
             }
             return Effect::Stay;
         }
+        self.frame.keep_identity = true;
+        let item = self.selected_item().unwrap();
         let target = match &self.frame.scope {
             Scope::Actions(target) => target.clone(),
             _ => key,
@@ -248,6 +266,7 @@ impl Palette {
     }
 
     fn enter(&mut self, scope: Scope) {
+        self.frame.keep_identity = true;
         let selected = self.selected_key();
         let old = std::mem::replace(
             &mut self.frame,
@@ -289,6 +308,14 @@ impl Palette {
         })
     }
 
+    fn pinned_key(&self) -> Option<Key> {
+        if self.frame.keep_identity {
+            self.selected_key()
+        } else {
+            None
+        }
+    }
+
     pub fn selected_item(&self) -> Option<&Item> {
         self.matches
             .get(self.frame.selected)
@@ -328,19 +355,19 @@ impl Palette {
                 .collect();
         }
         self.matches = self.ranked(selected.as_ref());
-        self.frame.selected = selected
-            .and_then(|key| {
-                self.matches
-                    .iter()
-                    .position(|&row| self.identity(row) == (key.provider, key.id.as_str()))
-            })
-            .unwrap_or(0);
+        let position = selected.and_then(|key| {
+            self.matches
+                .iter()
+                .position(|&row| self.identity(row) == (key.provider, key.id.as_str()))
+        });
+        self.frame.keep_identity = position.is_some();
+        self.frame.selected = position.unwrap_or(0);
         self.reveal_selection();
     }
 
     fn filter(&mut self) {
         self.action_error = None;
-        self.refresh(self.selected_key());
+        self.refresh(self.pinned_key());
     }
 
     pub fn set_capacity(&mut self, visible_rows: usize) {
@@ -359,6 +386,9 @@ impl Palette {
     }
 
     fn select(&mut self, index: usize) {
+        if !self.matches.is_empty() {
+            self.frame.keep_identity = true;
+        }
         if self.frame.selected != index {
             self.frame.selected = index;
             self.action_error = None;
@@ -422,12 +452,17 @@ impl Palette {
         self.frame.caret = self.frame.query.len();
     }
 
-    pub fn backspace(&mut self) {
+    /// Returns true when an empty filter was removed.
+    pub fn backspace(&mut self) -> bool {
         if self.frame.caret > 0 {
             self.move_left();
             self.frame.query.remove(self.frame.caret);
             self.filter();
+        } else if self.frame.query.is_empty() && !self.history.is_empty() {
+            self.back();
+            return true;
         }
+        false
     }
 
     pub fn delete(&mut self) {

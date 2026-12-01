@@ -18,7 +18,7 @@ fn clipboard_labels_stay_in_list_order_and_duplicate_labels_restore_separate_ite
         [
             "Synthetic note",
             "Synthetic note",
-            "Clipboard item",
+            "application/rtf",
             "Clipboard History"
         ]
     );
@@ -35,6 +35,9 @@ fn clipboard_labels_stay_in_list_order_and_duplicate_labels_restore_separate_ite
             .iter()
             .all(|item| item.subtitle.is_empty() && item.metadata.is_empty())
     );
+    assert_eq!(items[0].preview_details, ["text/plain"]);
+    assert_eq!(items[1].preview_details, ["image/png"]);
+    assert_eq!(items[2].preview_details, ["application/rtf"]);
     assert_eq!(items[1].primary, Action::Run("restore".into()));
     assert_eq!(items[3].primary, Action::Scope("Clipboard History".into()));
 }
@@ -133,4 +136,35 @@ fn duplicate_or_invalid_clipboard_ids_are_rejected() {
         richclip::list(Some(0), br#"[{"id":"--help","label":"unused"}]"#),
         Err(Error::InvalidResponse)
     ));
+}
+
+#[test]
+fn format_details_use_only_list_metadata_and_do_not_replace_existing_labels() {
+    let id = "de9a867c-dc31-4716-a25c-627485624704";
+    let formats = json!([
+        {"mime":"image/png", "size":20},
+        {"mime":"image/tiff", "size":40},
+        {"mime":"image/png", "size":20}
+    ]);
+    let rows = json!([
+        {"id":id, "label":"", "formats":formats, "thumbnail":"/missing/ignored.png"},
+        {"id":"32a627e4-44ed-4315-8d45-ccc94eec2b19", "label":null},
+        {"id":"2a0ac97c-e921-4c95-95cc-eee749721ee2", "label":"A named note", "formats":formats}
+    ]);
+    let items = richclip::list(Some(0), &serde_json::to_vec(&rows).unwrap()).unwrap();
+    assert_eq!(items[0].title, "image/png");
+    assert_eq!(items[0].preview_details, ["image/png", "image/tiff"]);
+    assert_eq!(richclip::restore_args(&items[0].id), Ok(["restore", id]));
+    assert_eq!(items[1].title, "Clipboard item");
+    assert!(items[1].preview_details.is_empty());
+    assert_eq!(items[2].title, "A named note");
+    let mut p = Palette::empty();
+    let ticket = p.start_snapshot("clipboard");
+    p.finish_snapshot(ticket, Ok(items));
+    p.insert("tiff");
+    assert_eq!(
+        p.selected_title(),
+        None,
+        "detail-only metadata does not change ranking"
+    );
 }

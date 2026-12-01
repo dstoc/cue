@@ -23,6 +23,7 @@ fn new_snapshots_preserve_the_selected_target_across_provider_id_collisions() {
     palette.insert("Notes");
     assert!(palette.loading());
     assert!(palette.finish_snapshot(tabs, Ok(vec![tab("opaque", "My notes")])));
+    palette.move_selection(-1); // Explicitly choose the currently available first row.
     let app = Item::new("opaque", "Notes", "Apps", Action::Run("launch".into()));
     assert!(palette.finish_snapshot(apps, Ok(vec![app])));
     palette.set_capacity(10);
@@ -268,4 +269,181 @@ fn an_action_menu_cannot_run_a_disappearing_target() {
         palette.activate(false),
         run("chrome", "generation-two", "focus")
     );
+}
+
+#[test]
+fn fresh_empty_search_selects_the_first_suggestion_in_either_arrival_order() {
+    for chrome_first in [false, true] {
+        let mut p = Palette::empty();
+        p.set_capacity(8);
+        let chrome = p.start_snapshot("chrome");
+        let clip = p.start_snapshot("clipboard");
+        let windows = p.start_snapshot("windows");
+        let spaces = p.start_snapshot("workspaces");
+        let tabs = || vec![tab("t", "Recent tab")];
+        if chrome_first {
+            p.finish_snapshot(chrome, Ok(tabs()));
+        }
+        for (ticket, title) in [(spaces, "Workspaces"), (windows, "Windows"), (clip, "Clip")] {
+            p.finish_snapshot(ticket, Ok(vec![Item::new("i", title, "", Action::Dismiss)]));
+        }
+        if !chrome_first {
+            assert_eq!(p.selected_title(), Some("Clip"));
+            p.finish_snapshot(chrome, Ok(tabs()));
+        }
+        assert_eq!(p.visible_rows().next(), Some(("Recent tab", true)));
+        assert_eq!(p.activate(false), run("chrome", "t", "focus"));
+    }
+}
+
+#[test]
+fn user_selected_first_row_keeps_its_identity_when_chrome_arrives() {
+    let mut p = Palette::empty();
+    p.set_capacity(8);
+    let windows = p.start_snapshot("windows");
+    let chrome = p.start_snapshot("chrome");
+    p.finish_snapshot(
+        windows,
+        Ok(vec![Item::new("w", "Window", "", Action::Dismiss)]),
+    );
+    assert!(p.select_visible(0));
+    p.finish_snapshot(chrome, Ok(vec![tab("t", "Recent tab")]));
+    assert_eq!(p.selected_title(), Some("Window"));
+    assert_eq!(p.visible_rows().next(), Some(("Recent tab", false)));
+}
+
+#[test]
+fn backspace_pops_one_empty_scope_but_never_dismisses_global_search() {
+    let mut p = Palette::empty();
+    let ticket = p.start_snapshot("chrome");
+    p.finish_snapshot(
+        ticket,
+        Ok(vec![
+            Item::new("a", "Group Alpha", "", Action::Scope("A".into())),
+            Item::new("b", "Group Beta", "", Action::Scope("B".into())),
+            Item::new("sub", "Nested", "B", Action::Scope("Inner".into())),
+            tab("t", "Recent tab"),
+        ]),
+    );
+    p.insert("Group");
+    p.move_selection(1);
+    p.move_left();
+    p.activate(false);
+    p.activate(false);
+    assert_eq!(p.scope_label(), Some("Inner"));
+    p.backspace();
+    assert_eq!(p.scope_label(), Some("B"));
+    assert_eq!(p.selected_title(), Some("Nested"));
+    p.insert("a");
+    p.move_home();
+    p.backspace();
+    assert_eq!(
+        p.query(),
+        "a",
+        "nonempty field at its left edge stays scoped"
+    );
+    p.move_end();
+    p.backspace();
+    assert_eq!(
+        p.scope_label(),
+        Some("B"),
+        "deleting the last character does not pop"
+    );
+    p.backspace();
+    assert_eq!(p.scope_label(), None);
+    assert_eq!(p.query(), "Group");
+    assert_eq!(p.caret(), 4);
+    assert_eq!(p.selected_title(), Some("Group Beta"));
+    let mut global = Palette::empty();
+    global.backspace();
+    assert_eq!(global.scope_label(), None);
+    assert_eq!(
+        global.back(),
+        Effect::Dismiss,
+        "Escape still closes global search"
+    );
+}
+
+#[test]
+fn typing_follows_the_best_rank_until_a_row_is_chosen() {
+    let mut palette = Palette::empty();
+    let first = palette.start_snapshot("chrome");
+    let other = palette.start_snapshot("apps");
+    palette.finish_snapshot(
+        first,
+        Ok(vec![
+            tab("weaker", "My Notes"),
+            tab("better", "Notes for work"),
+        ]),
+    );
+    palette.insert("Notes");
+    assert_eq!(palette.selected_title(), Some("Notes for work"));
+    palette.finish_snapshot(
+        other,
+        Ok(vec![Item::new("a", "Notes", "", Action::Dismiss)]),
+    );
+    assert_eq!(palette.selected_title(), Some("Notes"));
+}
+
+#[test]
+fn keyboard_activation_pins_a_pending_restore_across_late_results() {
+    let mut palette = Palette::empty();
+    let chrome = palette.start_snapshot("chrome");
+    let clip = palette.start_snapshot("clipboard");
+    palette.finish_snapshot(
+        clip,
+        Ok(vec![Item::new(
+            "item",
+            "Saved text",
+            "",
+            Action::Run("restore".into()),
+        )]),
+    );
+    assert_eq!(palette.activate(false), run("clipboard", "item", "restore"));
+    palette.finish_snapshot(chrome, Ok(vec![tab("tab", "New tab")]));
+    palette.report_action_error("Clipboard restore failed.");
+    assert_eq!(palette.selected_title(), Some("Saved text"));
+    assert_eq!(palette.activate(false), run("clipboard", "item", "restore"));
+}
+
+#[test]
+fn replacing_a_chosen_id_releases_the_automatic_highlight() {
+    let mut palette = Palette::empty();
+    let clip = palette.start_snapshot("clipboard");
+    let chrome = palette.start_snapshot("chrome");
+    palette.finish_snapshot(
+        clip,
+        Ok(vec![Item::new("old", "Saved text", "", Action::Dismiss)]),
+    );
+    palette.move_selection(1);
+    let refresh = palette.start_snapshot("clipboard");
+    palette.finish_snapshot(
+        refresh,
+        Ok(vec![Item::new("new", "Saved text", "", Action::Dismiss)]),
+    );
+    palette.finish_snapshot(chrome, Ok(vec![tab("tab", "New tab")]));
+    assert_eq!(palette.selected_title(), Some("New tab"));
+}
+
+#[test]
+fn backspace_returns_from_an_empty_action_menu_to_its_scope() {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("chrome");
+    let mut row = tab("target", "Synthetic target");
+    row.alternatives.push(("Other".into(), Action::Dismiss));
+    palette.finish_snapshot(
+        ticket,
+        Ok(vec![
+            Item::new("scope", "Browse", "", Action::Scope("Tabs".into())),
+            row,
+        ]),
+    );
+    palette.activate(false);
+    palette.insert("Synthetic");
+    palette.activate(true);
+    assert_eq!(palette.scope_label(), Some("Actions"));
+    assert!(palette.backspace());
+    assert_eq!(palette.scope_label(), Some("Tabs"));
+    assert_eq!(palette.query(), "Synthetic");
+    assert_eq!(palette.selected_title(), Some("Synthetic target"));
 }

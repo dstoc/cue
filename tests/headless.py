@@ -201,6 +201,11 @@ def test(cue, runtime):
 
         run("wtype", "-k", "Return")
         restored("reopened the Windows scope", initial)
+        # Erasing two characters with one physical press proves that repeat reaches Cue.
+        run("wtype", "zz")
+        eventually("filtered out all windows", no_match)
+        run("wtype", "-P", "BackSpace", "-s", "1000", "-p", "BackSpace")
+        restored("held Backspace erased both characters and stayed in Windows", initial)
         run("wtype", "-k", "Down")
 
         def next_row():
@@ -226,8 +231,8 @@ def test(cue, runtime):
             initial.save(path / f"river-{output}.png")
             last.save(path / f"river-{output}-scrolled.png")
 
-        run("wtype", "-k", "Escape")
-        restored("left the scrolled Windows scope", outer)
+        run("wtype", "-P", "BackSpace", "-s", "1000", "-p", "BackSpace")
+        restored("held Backspace preserved the parent query and Windows shortcut", outer)
         run("wtype", "-k", "Escape")
         eventually("exclusive focus released", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])

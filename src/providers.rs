@@ -181,7 +181,7 @@ impl Source {
                 }),
             Self::Chrome => {
                 let args = chrome::focus_args(id).map_err(chrome::focus_error)?;
-                if let Some(mut pair) = candidate {
+                if let Some(mut pair) = candidate.filter(Candidate::is_fresh) {
                     let out = chromectl(
                         &[args[0], args[1], "--window-receipt", "--json"],
                         64 * 1024,

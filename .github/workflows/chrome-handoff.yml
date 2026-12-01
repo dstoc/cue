@@ -57,7 +57,7 @@ jobs:
         run: |
           fixture="$CUE_FIXTURE"
           failed=0
-          for scenario in known learned off mismatch layer expired; do
+          for scenario in known cross learned off mismatch unconnected layer expired; do
             echo "::group::Pairing control ($scenario)"
             python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
               --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1 \

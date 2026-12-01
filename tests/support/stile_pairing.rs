@@ -81,7 +81,7 @@ fn learns_and_rechecks_the_same_window_across_an_overlay() {
         |desktop| {
             let learned = desktop.ordinary(deadline()).unwrap();
             assert_eq!(learned, candidate());
-            assert!(desktop.focus_if_live(&learned, deadline()));
+            assert!(desktop.focus_if_live(&learned, None, deadline()));
         },
     );
 }
@@ -92,14 +92,14 @@ fn rejects_transitions_and_disqualified_windows_before_focus() {
         let mut unavailable = state(1, 3, "B");
         unavailable["result"][field] = json!(true);
         wire(vec![(get("state"), unavailable)], |desktop| {
-            assert!(!desktop.focus_if_live(&candidate(), deadline()));
+            assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
         });
     }
     let mut other_instance = state(1, 3, "B");
     other_instance["instance"] = json!("other");
     other_instance["result"]["instance"] = json!("other");
     wire(vec![(get("state"), other_instance)], |desktop| {
-        assert!(!desktop.focus_if_live(&candidate(), deadline()));
+        assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
     });
     for change in [
         json!({"app_id":"chromium-browser-lookalike"}),
@@ -119,7 +119,7 @@ fn rejects_transitions_and_disqualified_windows_before_focus() {
                 (get("windows"), reply(2, 4, json!([changed]))),
             ],
             |desktop| {
-                assert!(!desktop.focus_if_live(&candidate(), deadline()));
+                assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
             },
         );
     }
@@ -129,7 +129,7 @@ fn rejects_transitions_and_disqualified_windows_before_focus() {
             (get("windows"), reply(2, 5, json!([window(false)]))),
         ],
         |desktop| {
-            assert!(!desktop.focus_if_live(&candidate(), deadline()));
+            assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
         },
     );
 }
@@ -138,7 +138,7 @@ fn rejects_transitions_and_disqualified_windows_before_focus() {
 fn declines_unmatched_reply_ids_and_sampling_across_revisions() {
     wire(vec![(get("state"), state(9, 3, "A"))], |desktop| {
         assert!(desktop.ordinary(deadline()).is_none());
-        assert!(!desktop.focus_if_live(&candidate(), deadline()));
+        assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
     });
     wire(
         vec![
@@ -162,7 +162,7 @@ fn declines_duplicate_ids_and_expired_requests() {
             ),
         ],
         |desktop| {
-            assert!(!desktop.focus_if_live(&candidate(), deadline()));
+            assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
         },
     );
     wire(vec![], |desktop| {
@@ -200,8 +200,154 @@ fn incomplete_and_oversized_lines_cannot_trigger_a_later_action() {
                 .ordinary(Instant::now() + Duration::from_millis(150))
                 .is_none()
         );
-        assert!(!desktop.focus_if_live(&candidate(), deadline()));
+        assert!(!desktop.focus_if_live(&candidate(), None, deadline()));
         drop(desktop);
         responder.join().unwrap();
+    }
+}
+
+#[test]
+fn visible_transient_of_target_blocks_the_focus_request() {
+    let mut dialog = window(false);
+    dialog["id"] = json!("dialog");
+    dialog["parent"] = json!("A");
+    wire(
+        vec![
+            (get("state"), state(1, 4, "B")),
+            (get("windows"), reply(2, 4, json!([window(false), dialog]))),
+        ],
+        |desktop| assert!(!desktop.focus_if_live(&candidate(), None, deadline())),
+    );
+}
+
+fn named(id: &str, app: &str, focused: bool) -> Value {
+    let mut row = window(focused);
+    row["id"] = json!(id);
+    row["app_id"] = json!(app);
+    row
+}
+
+#[test]
+fn observes_two_chrome_windows_and_rechecks_the_preselected_id() {
+    let a = candidate();
+    let b = named("B", &a.app, false);
+    let terminal = named("terminal", "foot", false);
+    let rows = json!([terminal, b, window(true)]);
+    wire(
+        vec![
+            (get("windows"), reply(1, 3, rows.clone())),
+            (get("state"), state(2, 7, "A")),
+            (get("windows"), reply(3, 7, rows)),
+            (
+                json!({"op":"focus_window","window":"B"}),
+                reply(4, 8, json!({"changed":true})),
+            ),
+        ],
+        |desktop| {
+            let target = desktop.other_chrome(&a, deadline()).unwrap();
+            assert_eq!(
+                target,
+                Ordinary {
+                    id: "B".into(),
+                    ..a.clone()
+                }
+            );
+            assert!(desktop.focus_if_live(&target, Some(&a), deadline()));
+        },
+    );
+}
+
+#[test]
+fn extra_chrome_windows_count_even_when_hidden_or_from_other_profiles() {
+    let a = candidate();
+    for extra in [
+        json!({}),
+        json!({"visible": false, "workspace":null}),
+        json!({"parent":"B", "visible":false}),
+        json!({"app_id":"google-chrome"}),
+    ] {
+        // Stile has no profile connection information. An unconnected Chrome window
+        // is counted just like a connected one.
+        let mut third = named("unconnected", &a.app, false);
+        third
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let rows = json!([window(true), named("B", &a.app, false), third]);
+        wire(
+            vec![(get("windows"), reply(1, 3, rows.clone()))],
+            |desktop| {
+                assert!(desktop.other_chrome(&a, deadline()).is_none());
+            },
+        );
+        let target = Ordinary {
+            id: "B".into(),
+            ..a.clone()
+        };
+        wire(
+            vec![
+                (get("state"), state(1, 5, "A")),
+                (get("windows"), reply(2, 5, rows)),
+            ],
+            |desktop| {
+                assert!(!desktop.focus_if_live(&target, Some(&a), deadline()));
+            },
+        );
+    }
+}
+
+#[test]
+fn declines_a_changed_origin_or_complement_after_observation() {
+    let a = candidate();
+    let target = Ordinary {
+        id: "B".into(),
+        ..a.clone()
+    };
+    for rows in [
+        json!([window(true), named("replacement", &a.app, false)]),
+        json!([
+            named("replacement", &a.app, true),
+            named("B", &a.app, false)
+        ]),
+        json!([
+            window(true),
+            named("B", "foot", false),
+            named("other", &a.app, false)
+        ]),
+        json!([window(true), named("B", "google-chrome", false)]),
+        json!([
+            window(true),
+            named("B", &a.app, false),
+            named("B", "foot", false)
+        ]),
+    ] {
+        wire(
+            vec![
+                (get("state"), state(1, 5, "A")),
+                (get("windows"), reply(2, 5, rows)),
+            ],
+            |desktop| {
+                assert!(!desktop.focus_if_live(&target, Some(&a), deadline()));
+            },
+        );
+    }
+}
+
+#[test]
+fn requires_the_same_stile_revision_and_ordinary_focus_to_observe_a_pair() {
+    let a = candidate();
+    let rows = json!([window(true), named("B", &a.app, false)]);
+    let mut restart = reply(1, 3, rows.clone());
+    restart["instance"] = json!("another");
+    for response in [
+        reply(1, 4, rows),
+        restart,
+        reply(1, 3, json!([window(true), named("B", &a.app, true)])),
+        reply(1, 3, json!([window(false), named("B", &a.app, true)])),
+        reply(1, 3, json!([window(true), named("B", "foot", false)])),
+    ] {
+        wire(vec![(get("windows"), response)], |desktop| {
+            assert!(desktop.other_chrome(&a, deadline()).is_none());
+        });
     }
 }

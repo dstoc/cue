@@ -18,6 +18,7 @@ pub struct Candidate {
     desktop: Desktop,
     ordinary: Ordinary,
     browser: chrome::FocusedWindow,
+    other: Option<Ordinary>,
     expires: Instant,
 }
 
@@ -48,6 +49,11 @@ impl Candidate {
         let mut desktop = Desktop::connect()?;
         let ordinary = desktop.ordinary(deadline)?;
         let browser = focused(deadline)?;
+        // With exactly two browser windows on each side, the other window is a
+        // plausible counterpart. Keep its observed ID, never a slot or list index.
+        let other = browser
+            .other_window_ref()
+            .and_then(|_| desktop.other_chrome(&ordinary, deadline));
         if browser != focused(deadline)? || ordinary != desktop.ordinary(deadline)? {
             return None;
         }
@@ -55,29 +61,33 @@ impl Candidate {
             desktop,
             ordinary,
             browser,
+            other,
             expires: start + MAX_AGE,
         })
     }
 
-    /// While Cue holds the keyboard, Chrome must report losing the focus sampled above.
-    /// This check can discard the candidate, but cannot select a replacement.
-    pub fn observed_blur(&self) -> bool {
-        let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
-        windows(deadline).is_some_and(|out| {
-            self.browser.lost_focus(out.status.code(), &out.stdout) && Instant::now() < deadline
-        })
+    pub fn is_fresh(&self) -> bool {
+        Instant::now() < self.expires
     }
 
     /// The tab may have moved after listing. Only Chrome's activation receipt names its window.
     pub fn handoff(&mut self, activated_window: Option<&str>) {
-        if activated_window != Some(self.browser.window_ref.as_str()) {
+        let Some(reference) = activated_window else {
             return;
-        }
+        };
+        let (target, anchor) = if reference == self.browser.window_ref {
+            (&self.ordinary, None)
+        } else if Some(reference) == self.browser.other_window_ref() {
+            let Some(target) = &self.other else { return };
+            (target, Some(&self.ordinary))
+        } else {
+            return;
+        };
         let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
         if windows(deadline)
             .is_some_and(|out| self.browser.still_live(out.status.code(), &out.stdout))
         {
-            self.desktop.focus_if_live(&self.ordinary, deadline);
+            self.desktop.focus_if_live(target, anchor, deadline);
         }
     }
 }

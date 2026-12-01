@@ -119,11 +119,6 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
             overlay.draw(&qh, width, height)?;
         }
     };
-    let candidate = candidate.filter(|pair| {
-        matches!(&terminal, Effect::Run { provider: "chrome", action, .. } if action == "focus")
-            && overlay.owns_keyboard()
-            && pair.observed_blur()
-    });
     // Destroy the exclusive layer before a caller requests a new focus destination.
     drop(overlay);
     conn.roundtrip()?;

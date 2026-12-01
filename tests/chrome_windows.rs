@@ -95,21 +95,37 @@ fn only_one_focused_normal_window_in_a_complete_valid_read_can_be_a_candidate() 
 }
 
 #[test]
-fn blur_requires_the_original_profile_to_change_epoch_and_all_windows_to_lose_focus() {
-    let original = chrome::focused_window(Some(0), WINDOWS).unwrap();
-    let mut data = changed("/profiles/1/windows/0/focused", json!(false));
-    let check = |value: &Value| original.lost_focus(Some(0), &serde_json::to_vec(value).unwrap());
-    assert!(!check(&data));
-    data["profiles"][0]["focus_epoch"] = json!("background change");
-    assert!(!check(&data));
-    data["profiles"][1]["focus_epoch"] = json!("ordinary window lost focus");
-    assert!(check(&data));
+fn the_other_normal_window_can_be_in_the_same_profile_or_another_profile() {
+    let data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    let same_profile = changed("/profiles/0/windows", json!([]));
+    assert_eq!(
+        observed(&same_profile).unwrap().other_window_ref(),
+        data["profiles"][1]["windows"][1]["window_ref"].as_str(),
+    );
+    // Both profiles use numeric window ID 7. Only the opaque references distinguish them.
+    let two_profiles = changed(
+        "/profiles/1/windows",
+        json!([data["profiles"][1]["windows"][0]]),
+    );
+    assert_eq!(
+        observed(&two_profiles).unwrap().other_window_ref(),
+        data["profiles"][0]["windows"][0]["window_ref"].as_str(),
+    );
+}
 
-    data["profiles"][0]["windows"][0]["focused"] = json!(true);
-    assert!(!check(&data));
-    data["profiles"][0]["windows"][0]["focused"] = json!(false);
-    data["profiles"][1]["windows"][0]["window_ref"] = json!("reopened");
-    assert!(!check(&data));
+#[test]
+fn one_or_three_windows_have_no_complement_and_two_require_a_known_source() {
+    let mut data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    assert!(observed(&data).unwrap().other_window_ref().is_none());
+    data["profiles"][0]["windows"] = json!([]);
+    let mut missing_source = observed(&data).unwrap();
+    missing_source.window_ref = "absent".into();
+    assert!(missing_source.other_window_ref().is_none());
+    let mut wrong_connection = observed(&data).unwrap();
+    wrong_connection.profile_id = "reconnected".into();
+    assert!(wrong_connection.other_window_ref().is_none());
+    data["profiles"][1]["windows"].as_array_mut().unwrap().pop();
+    assert!(observed(&data).unwrap().other_window_ref().is_none());
 }
 
 #[test]

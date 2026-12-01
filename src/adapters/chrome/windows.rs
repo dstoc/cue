@@ -26,14 +26,17 @@ impl Connections {
 }
 
 impl FocusedWindow {
-    /// The previously focused profile reported a new interval and no profile claims focus.
-    pub fn lost_focus(&self, status: Option<i32>, bytes: &[u8]) -> bool {
-        observation(status, bytes).is_some_and(|next| {
-            next.focused.is_none()
-                && self.connections.same_windows(&next.connections)
-                && self.connections.epochs.get(&self.profile_id)
-                    != next.connections.epochs.get(&self.profile_id)
-        })
+    /// Return the other normal window in a complete two-window observation.
+    pub fn other_window_ref(&self) -> Option<&str> {
+        let windows = &self.connections.windows;
+        let (profile, _) = windows.get(&self.window_ref)?;
+        if windows.len() != 2 || profile != &self.profile_id {
+            return None;
+        }
+        windows
+            .keys()
+            .find(|r| *r != &self.window_ref)
+            .map(String::as_str)
     }
 
     /// Activation can change focus. A changed connection or window lifetime invalidates the pair.

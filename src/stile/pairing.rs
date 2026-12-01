@@ -62,18 +62,47 @@ struct Window {
 }
 
 impl Window {
-    fn chrome_app(&self) -> Option<&str> {
+    fn recognized_app(&self) -> Option<&str> {
         let app = self.app_id.as_deref()?;
-        (self.visible
-            && self.workspace.is_some()
-            && self.parent.is_none()
-            && valid_id(&self.id)
-            && matches!(
-                app,
-                "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable"
-            ))
+        matches!(
+            app,
+            "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable"
+        )
         .then_some(app)
     }
+
+    fn chrome_app(&self) -> Option<&str> {
+        let app = self.recognized_app()?;
+        (self.visible && self.workspace.is_some() && self.parent.is_none() && valid_id(&self.id))
+            .then_some(app)
+    }
+}
+
+fn eligible_window<'a>(rows: &'a [Window], id: &str, app: &str) -> Option<&'a Window> {
+    // Stile exposes transient parents but no modal flag. A visible child
+    // can own the next input even when its parent is explicitly focused.
+    if rows
+        .iter()
+        .any(|w| w.visible && w.parent.as_deref() == Some(id))
+    {
+        return None;
+    }
+    let mut matching = rows.iter().filter(|w| w.id == id);
+    let window = matching.next()?;
+    (window.chrome_app()? == app && matching.next().is_none()).then_some(window)
+}
+
+fn other_in_pair<'a>(rows: &'a [Window], anchor: &Ordinary) -> Option<&'a Window> {
+    eligible_window(rows, &anchor.id, &anchor.app)?;
+    // Count every recognized Chrome window, including windows that would be unsafe to focus.
+    let mut others = rows
+        .iter()
+        .filter(|w| w.recognized_app().is_some() && w.id != anchor.id);
+    let other = others.next()?;
+    if others.next().is_some() {
+        return None;
+    }
+    eligible_window(rows, &other.id, &anchor.app)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -193,11 +222,40 @@ impl Desktop {
             })
     }
 
-    pub fn focus_if_live(&mut self, candidate: &Ordinary, deadline: Instant) -> bool {
-        self.focus(candidate, deadline) == Some(true)
+    pub fn other_chrome(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Ordinary> {
+        let windows =
+            self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
+        if windows.instance != origin.instance
+            || windows.revision != origin.revision
+            || !windows
+                .result
+                .iter()
+                .all(|w| w.focused == (w.id == origin.id))
+        {
+            return None;
+        }
+        let other = other_in_pair(&windows.result, origin)?;
+        Some(Ordinary {
+            id: other.id.clone(),
+            ..origin.clone()
+        })
     }
 
-    fn focus(&mut self, candidate: &Ordinary, deadline: Instant) -> Option<bool> {
+    pub fn focus_if_live(
+        &mut self,
+        target: &Ordinary,
+        anchor: Option<&Ordinary>,
+        deadline: Instant,
+    ) -> bool {
+        self.focus(target, anchor, deadline) == Some(true)
+    }
+
+    fn focus(
+        &mut self,
+        candidate: &Ordinary,
+        anchor: Option<&Ordinary>,
+        deadline: Instant,
+    ) -> Option<bool> {
         let state = self.state(deadline)?;
         if state.instance != candidate.instance || state.revision < candidate.revision {
             return None;
@@ -207,9 +265,12 @@ impl Desktop {
         if windows.instance != state.instance || windows.revision != state.revision {
             return None;
         }
-        let mut matching = windows.result.iter().filter(|w| w.id == candidate.id);
-        let window = matching.next()?;
-        if window.chrome_app()? != candidate.app || matching.next().is_some() {
+        let window = eligible_window(&windows.result, &candidate.id, &candidate.app)?;
+        if let Some(anchor) = anchor
+            && (anchor.instance != candidate.instance
+                || anchor.revision != candidate.revision
+                || other_in_pair(&windows.result, anchor)?.id != candidate.id)
+        {
             return None;
         }
         let was_focused = state.result.focused_window.as_ref() == Some(&candidate.id);

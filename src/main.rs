@@ -1,3 +1,4 @@
+mod pairing;
 mod providers;
 mod wayland;
 
@@ -5,12 +6,13 @@ use cue::palette::Effect;
 use std::{error::Error, process::ExitCode};
 
 fn run() -> Result<(), Box<dyn Error>> {
+    let (effect, candidate) = wayland::run()?;
     if let Effect::Run {
         provider,
         id,
         action,
-    } = wayland::run()?
-        && let Some(notice) = providers::activate(provider, &id, &action)?
+    } = effect
+        && let Some(notice) = providers::activate(provider, &id, &action, candidate)?
     {
         eprintln!("cue: {notice}");
     }

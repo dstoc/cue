@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: dstoc/chromectl
-          ref: f0a2ccb49dd582c005fc1c74330cf865b1dd96df
+          ref: 8a74690a0b5a6b81f44373316697c738e9115f62
           path: producer
           persist-credentials: false
       - id: browser
@@ -39,7 +39,7 @@ jobs:
             archlinux:base sleep infinity
           docker exec cue-desktop bash -euc '
             pacman -Syu --noconfirm --needed git gcc rustup pkgconf cairo libxkbcommon wayland \
-              ttf-dejavu python river wtype curl
+              ttf-dejavu python river wtype curl gtk-layer-shell python-gobject python-pywayland wlr-protocols
             curl -fLsS --retry 3 -o /tmp/stile.tar.gz \
               https://github.com/dstoc/stile/releases/download/v0.1.1/stile-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
             echo "f69b63c0e0b816ff264e163eaccfe167744a94fb3dbe116835d7813ff77d766f  /tmp/stile.tar.gz" | sha256sum -c
@@ -51,13 +51,20 @@ jobs:
             CARGO_TARGET_DIR=/tmp/target cargo build --locked --bin cue
           '
           docker cp cue-desktop:/tmp/target/debug/cue "$fixture/cue"
-      - name: Activate a background tab and observe which page receives keys
+      - name: Verify learned, disabled and fallback keyboard delivery from Cue
         env:
           BROWSER: ${{ steps.browser.outputs.chrome-path }}
         run: |
           fixture="$CUE_FIXTURE"
-          python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
-            --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1
+          failed=0
+          for scenario in known cross learned off mismatch unconnected layer expired; do
+            echo "::group::Pairing control ($scenario)"
+            python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
+              --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1 \
+              --case "$scenario" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - name: Install private X display input and consent controls
         run: sudo apt-get update -qq && sudo apt-get install -y xdotool xclip python3-pyatspi at-spi2-core
       - name: Restore an exact closed tab and window from Cue

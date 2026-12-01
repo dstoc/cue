@@ -3,6 +3,7 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
+use crate::pairing::Candidate;
 use crate::providers::{CLIPBOARD, Jobs, Source};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
@@ -41,7 +42,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PANEL_WIDTH: u32 = 840;
 const PANEL_HEIGHT: u32 = 464;
 
-pub fn run() -> Result<Effect> {
+pub fn run() -> Result<(Effect, Option<Candidate>)> {
     let opened = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| format!("connect to Wayland: {e}"))?;
     let (globals, queue) = registry_queue_init(&conn)?;
@@ -53,6 +54,8 @@ pub fn run() -> Result<Effect> {
     let pool = SlotPool::new(4096, &shm)?;
     let surface = compositor.create_surface(&qh);
     let scale = Scale::bind(&globals, &qh, &surface);
+
+    let candidate = Candidate::observe();
 
     // Stile assigns an untargeted layer to the keyboard-focused output.
     let layer = shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("cue"), None);
@@ -118,7 +121,7 @@ pub fn run() -> Result<Effect> {
     drop(overlay);
     conn.roundtrip()?;
     drop(queries);
-    Ok(terminal)
+    Ok((terminal, candidate))
 }
 
 // Measure the usable area before attaching the first buffer, including on small outputs.

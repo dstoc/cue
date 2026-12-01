@@ -71,6 +71,7 @@ Bundles may supply an initial search query, enabling context-sensitive navigatio
 Some results change the search scope instead of executing a terminal action. Scope shortcuts appear as ordinary searchable entries in the top-level results.
 
 - **Chrome Tabs** narrows the list to Chrome tab results.
+- **Recently Closed** opens a fresh list of local Chrome tabs and windows from profiles that opted in. Global search exposes the shortcut. Closed entries are searchable inside the scope.
 - **Chrome on SL4** narrows the list to tabs reported for that device. The Chrome provider supplies device entries from the sessions available through `chromectl`. A synced tab can be opened locally; the palette does not focus a window on another device.
 - **Windows** narrows the list to Stile windows.
 - **Workspaces** narrows the list to Stile workspaces.
@@ -124,6 +125,12 @@ Enter on a window switches to its workspace and focuses the window, including ac
 Verify Stile window and workspace switching across two monitors by checking which window receives keyboard input after Cue closes.
 
 For a Chrome tab, pass its exact reference to chromectl. Chrome activates the tab and requests focus for the window that contains it. Treat window focus as best effort. On River 0.5.2 with Stile v0.1.1, the previously focused window can still receive keys even after Chrome acknowledges the request. Verify tab activation and the window request separately, and record which page receives keyboard input on the two-output fixture.
+
+### Recently closed Chrome tabs and windows
+
+On entry to **Recently Closed**, run `chromectl recent --json` once and filter its snapshot as the user types. Keep accessible entries when another profile returns a warning. Distinguish an enabled profile with no entries from a profile that has not granted access. The user manages access in the chromectl extension for each profile. Leaving the scope discards the snapshot.
+
+Enter on a selected entry releases Cue's exclusive focus and runs `chromectl restore SESSION_REF` once. Use the session reference from that row and verify Chrome restored the selected kind (tab or window). A timeout can leave the outcome unknown. Restore returns no window identifier or keyboard-focus receipt. [Producer contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md#list-and-restore-recently-closed-entries)
 
 ### Clipboard history
 

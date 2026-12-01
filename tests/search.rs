@@ -269,3 +269,105 @@ fn an_action_menu_cannot_run_a_disappearing_target() {
         run("chrome", "generation-two", "focus")
     );
 }
+
+#[test]
+fn on_demand_scope_loads_on_entry_and_hides_private_rows_after_escape() {
+    let mut palette = Palette::empty();
+    let live = palette.start_snapshot("chrome");
+    palette.add_on_demand_scope(
+        "recent",
+        "Recently Closed",
+        "No recently closed tabs or windows",
+    );
+    palette.set_capacity(8);
+    palette.insert("Recent");
+    palette.move_left();
+    assert_eq!(palette.selected_title(), Some("Recently Closed"));
+    let Effect::LoadScope(ticket) = palette.activate(false) else {
+        panic!("expected recent request")
+    };
+    assert!(palette.loading());
+    assert_eq!(palette.scope_label(), Some("Recently Closed"));
+    assert_eq!(palette.query(), "");
+    assert!(palette.empty_message().is_none());
+    palette.insert("book");
+    let row = Item::new(
+        "ref",
+        "Notebook",
+        "Recently Closed",
+        Action::Run("restore".into()),
+    );
+    assert!(palette.finish_snapshot_with_notice(
+        ticket,
+        Ok(vec![row]),
+        Some("One profile was unavailable.")
+    ));
+    assert!(!palette.loading()); // live tabs are still pending in global search
+    assert_eq!(palette.query(), "book");
+    assert_eq!(
+        palette.notices().next(),
+        Some("One profile was unavailable.")
+    );
+    assert_eq!(palette.activate(false), run("recent", "ref", "restore"));
+
+    assert_eq!(palette.back(), Effect::CloseScope);
+    assert_eq!(palette.query(), "Recent");
+    assert_eq!(palette.caret(), 5);
+    assert_eq!(palette.selected_title(), Some("Recently Closed"));
+    assert!(palette.loading());
+    assert!(palette.notices().next().is_none());
+    palette.finish_snapshot(live, Ok(vec![tab("open", "Live tab")]));
+    palette.move_home();
+    for _ in 0..6 {
+        palette.delete();
+    }
+    assert_eq!(
+        palette.visible_rows().collect::<Vec<_>>(),
+        [("Live tab", true)]
+    );
+    palette.insert("Notebook");
+    assert!(palette.selected_item().is_none());
+}
+
+#[test]
+fn rapid_reentry_ignores_late_responses_and_distinguishes_empty_from_denied() {
+    const EMPTY: &str = "No recently closed tabs or windows";
+    const DENIED: &str = "Permission denied";
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope("recent", "Recently Closed", EMPTY);
+    assert!(palette.selected_item().is_none());
+    palette.insert("recent");
+    let Effect::LoadScope(first) = palette.activate(false) else {
+        panic!("expected request")
+    };
+    assert_eq!(palette.back(), Effect::CloseScope);
+    assert!(!palette.loading());
+    assert!(!palette.finish_snapshot_with_notice(first, Err(LoadError::TimedOut), Some(DENIED)));
+    let Effect::LoadScope(second) = palette.activate(false) else {
+        panic!("expected fresh request")
+    };
+    assert_ne!(first, second);
+    assert!(!palette.finish_snapshot(
+        first,
+        Ok(vec![Item::new(
+            "stale",
+            "Notebook",
+            "Recently Closed",
+            Action::Dismiss
+        )])
+    ));
+    assert!(palette.loading());
+    palette.finish_snapshot_with_notice(second, Err(LoadError::Unavailable), Some(DENIED));
+    assert!(!palette.loading());
+    assert_eq!(palette.notices().next(), Some(DENIED));
+    assert_eq!(palette.empty_message(), None);
+    palette.back();
+    let Effect::LoadScope(third) = palette.activate(false) else {
+        panic!("expected retry")
+    };
+    palette.finish_snapshot(third, Ok(Vec::new()));
+    assert_eq!(palette.notices().next(), None);
+    assert_eq!(palette.empty_message(), Some(EMPTY));
+    palette.insert("partial query");
+    assert_eq!(palette.empty_message(), Some("No matches"));
+}

@@ -182,10 +182,10 @@ fn results(
     );
     ctx.clip();
     ctx.set_font_size(16.0);
-    if palette.selected_item().is_none() && !palette.loading() {
+    if let Some(message) = palette.empty_message() {
         color(ctx, MUTED);
         ctx.move_to(22.0, 106.0);
-        ctx.show_text("No matches")?;
+        label(ctx, message, width - 44.0)?;
     }
     let mut top = f64::from(SEARCH_HEIGHT + INSET);
     for (item, selected) in palette.visible_items().take(visible_capacity(height)) {

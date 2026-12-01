@@ -1,6 +1,7 @@
 use cairo::{Context, Format, ImageSurface};
 use cue::{
-    palette::{Action, Item, LoadError, Palette},
+    adapters::recent,
+    palette::{Action, Effect, Item, LoadError, Palette},
     render,
 };
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -270,4 +271,59 @@ fn compact_restore_error_replaces_the_background_notice_and_preserves_rows() {
     palette.finish_snapshot(tabs, Ok(Vec::new()));
     let single_notice = Frame::draw(&mut palette, 320, 224, 1.0, "compact-clipboard-error-alone");
     assert_eq!(failed.pixels, single_notice.pixels);
+}
+
+#[test]
+fn compact_recent_scope_distinguishes_pending_empty_denied_and_partial_snapshots() {
+    const EMPTY: &str = "No recently closed tabs or windows";
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope("recent", recent::SCOPE, EMPTY);
+    palette.insert("recent");
+    for (case, status, fixture) in [
+        (
+            "empty",
+            0,
+            include_bytes!("fixtures/chromectl-v1/recent-empty.json").as_slice(),
+        ),
+        (
+            "denied",
+            1,
+            include_bytes!("fixtures/chromectl-v1/recent-permission-denied.json").as_slice(),
+        ),
+        (
+            "partial",
+            0,
+            include_bytes!("fixtures/chromectl-v1/recent-partial.json").as_slice(),
+        ),
+    ] {
+        let Effect::LoadScope(request) = palette.activate(false) else {
+            panic!("expected a fresh Recently Closed request");
+        };
+        if case == "empty" {
+            let pending = Frame::draw(&mut palette, 360, 224, 1.25, "recent-pending-125");
+            assert_eq!(pending.pixel(24, 73), 0xffc6dea8);
+            assert_eq!(render::row_at(&palette, 360, 224, 24.0, 73.0), None);
+            assert!(palette.empty_message().is_none());
+        }
+        let (items, notice) = match recent::list(Some(status), fixture) {
+            Ok(reply) => (Ok(reply.items), reply.notice),
+            Err(error) => (Err(LoadError::Unavailable), Some(recent::list_error(error))),
+        };
+        assert!(palette.finish_snapshot_with_notice(request, items, notice));
+        let frame = Frame::draw(&mut palette, 360, 224, 1.25, &format!("recent-{case}-125"));
+        let warning_ink = (42..57).any(|y| (20..340).any(|x| frame.pixel(x, y) == 0xffe5c693));
+        assert_eq!(warning_ink, case != "empty");
+        assert_eq!(frame.pixel(24, 73), 0xff242620, "settled loading bar");
+        if case == "partial" {
+            assert_eq!(palette.selected_title(), Some("Notebook"));
+            assert_eq!(frame.pixel(270, 96), 0xff455740);
+            assert!(palette.empty_message().is_none());
+        } else {
+            let has_body_text =
+                (86..110).any(|y| (22..336).any(|x| frame.pixel(x, y) != 0xff242620));
+            assert_eq!(has_body_text, case == "empty");
+            assert_eq!(palette.empty_message(), (case == "empty").then_some(EMPTY));
+        }
+        assert_eq!(palette.back(), Effect::CloseScope);
+    }
 }

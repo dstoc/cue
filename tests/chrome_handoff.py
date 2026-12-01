@@ -204,7 +204,7 @@ def test(args, root):
         start("wtype", "-", stdin=subprocess.PIPE)
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
-        browser("target-profile", names, target_output)
+        target_window = browser("target-profile", names, target_output)
         source_window = browser("source-profile", ["Cobalt"], source_output)
         stile("--no-warp", "focus", "--window", source_window)
         run("wtype", "p")
@@ -240,7 +240,7 @@ def test(args, root):
             expected = json.loads((args.specimens / "focus.json").read_text())
         assert response == expected, response
         wait("selected tab became active", lambda: tabs()[target["title"]]["active"])
-        # Do not issue any subsequent activation, pointer or Stile focus command.
+        # Observe automatic delivery before any further activation, pointer or focus command.
         token = "k" + secrets.token_hex(4)
         run("wtype", "-d", "20", token)
         def got_token():
@@ -249,10 +249,38 @@ def test(args, root):
             if receiver and receiver != [target["title"]]:
                 raise AssertionError(f"Keyboard token reached {receiver}, expected {target['title']}")
             return rows if receiver else None
-        rows = wait("trusted DOM keys in the exact selected tab", got_token)
-        assert rows["Cobalt"]["title"] == "Cobalt / p"
-        assert rows[sibling["title"]]["title"] == sibling["title"]
-        assert rows[target["title"]]["tab_ref"] == target["tab_ref"]
+        try:
+            rows = wait("trusted DOM keys in the exact selected tab", got_token)
+            assert rows["Cobalt"]["title"] == "Cobalt / p"
+            assert rows[sibling["title"]]["title"] == sibling["title"]
+            assert rows[target["title"]]["tab_ref"] == target["tab_ref"]
+        except AssertionError as error:
+            print(f"Automatic delivery failed: {error}", flush=True)
+            # The fixture recorded this ID when it created the synthetic window.
+            # Production Cue has no such mapping from Chrome window to Stile ID.
+            try:
+                before = tabs()
+                print(f"Explicit ID diagnostic: Stile window {target_window} on {target_output['name']}, "
+                      f"Chrome profile {target['profile_id']}, window {target['window_id']}.", flush=True)
+                stile("--no-warp", "focus", "--window", target_window)
+                second_token = "d" + secrets.token_hex(4)
+                run("wtype", "-d", "20", second_token)
+
+                def explicit_delivery():
+                    rows = tabs()
+                    row = rows.get(target["title"])
+                    if row and row["title"].endswith(second_token):
+                        assert row["tab_ref"] == target["tab_ref"] and row["active"]
+                        for other in ("Cobalt", sibling["title"]):
+                            assert rows[other]["title"] == before[other]["title"]
+                        return True
+
+                wait("explicit Stile focus delivered keys to the exact tab", explicit_delivery)
+                print("Explicit ID diagnostic passed: only the requested tab received the second token.",
+                      flush=True)
+            except Exception as diagnostic_error:
+                print(f"Explicit ID diagnostic failed: {diagnostic_error}", flush=True)
+            raise
         print("Only the selected tab on the other output received the token.", flush=True)
 
 

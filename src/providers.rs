@@ -13,7 +13,7 @@ use calloop::channel::{self, Channel};
 use cue::{
     adapters::{Error, chrome, recent, richclip},
     command::{CommandError, capture},
-    palette::{Item, LoadError},
+    palette::{Icon, Item, LoadError},
     stile,
 };
 
@@ -118,7 +118,7 @@ impl Source {
     }
 
     fn load(self, cancel: &AtomicBool) -> Snapshot {
-        match self {
+        let mut snapshot = match self {
             Self::Stile(source) => Snapshot {
                 rows: source.load(|args| stile_command(args, cancel)),
                 notice: None,
@@ -160,18 +160,31 @@ impl Source {
                     Err(error) => self.failed(error),
                 }
             }
+        };
+        let icon = match self {
+            Source::Stile(stile::Source::Windows) => Icon::Window,
+            Source::Stile(stile::Source::Workspaces) => Icon::Workspace,
+            Source::Chrome => Icon::Tab,
+            Source::Clipboard => Icon::Clipboard,
+            Source::Recent => return snapshot, // Each entry has a tab or window icon.
+        };
+        if let Ok(items) = &mut snapshot.rows {
+            for item in items {
+                item.icon = icon;
+            }
         }
+        snapshot
     }
 
     pub fn unavailable(self) -> Snapshot {
         self.failed(Error::Unavailable)
     }
 
-    fn activate(self, id: &str) -> Result<Option<&'static str>, &'static str> {
+    fn activate(self, id: &str, action: &str) -> Result<Option<&'static str>, &'static str> {
         let cancelled = AtomicBool::new(false);
         match self {
             Self::Stile(source) => source
-                .activate(id, |args| stile_command(args, &cancelled))
+                .activate(id, action, |args| stile_command(args, &cancelled))
                 .map(|()| None)
                 .map_err(|why| match why {
                     LoadError::TimedOut => "Stile timed out while switching targets",
@@ -250,11 +263,16 @@ pub fn activate(
     action: &str,
 ) -> Result<Option<&'static str>, &'static str> {
     if provider == RECENT && action == "restore" {
-        return Source::Recent.activate(id);
+        return Source::Recent.activate(id, action);
     }
     Source::ALL
         .into_iter()
-        .find(|source| source.id() == provider && action == "focus")
+        .find(|source| {
+            source.id() == provider
+                && (action == "focus"
+                    || (action == "restore"
+                        && matches!(source, Source::Stile(stile::Source::Windows))))
+        })
         .ok_or("unknown action")?
-        .activate(id)
+        .activate(id, action)
 }

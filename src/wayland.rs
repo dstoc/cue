@@ -9,7 +9,7 @@ use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
     adapters::{Error as AdapterError, recent, richclip},
-    palette::{Effect, Palette, Ticket},
+    palette::{Effect, Icon, Palette, Ticket},
     render,
 };
 use smithay_client_toolkit::{
@@ -65,6 +65,7 @@ pub fn run() -> Result<Effect> {
     palette.add_on_demand_scope(
         Source::Recent.id(),
         recent::SCOPE,
+        Icon::Tab,
         "No recently closed tabs or windows",
     );
     let mut overlay = Overlay {

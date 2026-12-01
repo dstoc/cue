@@ -2,7 +2,7 @@ use super::{
     Error,
     chrome::{ProfileWarning, WarningCode, result},
 };
-use crate::palette::{Action, Item};
+use crate::palette::{Action, Icon, Item};
 use serde::Deserialize;
 use std::{
     cmp::Reverse,
@@ -87,6 +87,10 @@ fn item(session: Session) -> Result<Item, Error> {
         SCOPE,
         Action::Run("restore".into()),
     );
+    item.icon = match session.kind {
+        Kind::Tab => Icon::Tab,
+        Kind::Window => Icon::Window,
+    };
     item.subtitle = url;
     item.metadata.push(
         session

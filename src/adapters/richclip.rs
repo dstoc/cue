@@ -11,6 +11,13 @@ struct Entry {
     id: String,
     #[serde(deserialize_with = "Option::deserialize")]
     label: Option<String>,
+    #[serde(default)]
+    formats: Vec<Format>,
+}
+
+#[derive(Deserialize)]
+struct Format {
+    mime: String,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -44,17 +51,33 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
             .label
             .unwrap_or_default()
             .replace(char::is_control, " ");
+        let mut formats = Vec::new();
+        let mut seen = HashSet::new();
+        for format in entry.formats {
+            let mime = format.mime.trim();
+            if !mime.is_empty()
+                && !mime.chars().any(char::is_control)
+                && seen.insert(mime.to_owned())
+            {
+                formats.push(mime.to_owned());
+            }
+        }
         let title = if title.trim().is_empty() {
-            "Clipboard item".into()
+            formats
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Clipboard item".into())
         } else {
             title
         };
-        items.push(Item::new(
+        let mut item = Item::new(
             format!("item:{}", entry.id),
             title,
             SCOPE,
             Action::Run("restore".into()),
-        ));
+        );
+        item.preview_details = formats;
+        items.push(item);
     }
     items.push(Item::new("scope", SCOPE, "", Action::Scope(SCOPE.into())));
     Ok(items)

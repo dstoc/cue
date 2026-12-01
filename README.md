@@ -4,7 +4,7 @@ Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-fo
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
-Cue checks that the selected Stile workspace still exists before switching. If the workspace disappears between that check and the switch, Stile v0.1.1 can recreate it.
+With a Stile build that supports targeted float restore, select a window labeled **Stashed** to bring it to the active workspace along with its stashed parents and dialogs. Unrelated windows stay stashed. With Stile v0.1.1, Cue lists ordinary windows and omits stashed ones.
 
 Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. On Enter, Cue releases the keyboard and passes the selected tab's opaque reference to `chromectl focus`. Chrome activates that tab and attempts to focus its containing window. The CLI reports tab activation and acknowledgement of the window request separately. [Supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md)
 
@@ -14,7 +14,7 @@ Cue accepts up to 32 MiB for the combined list of open tabs across all profiles.
 
 **Known issue on River 0.5.2 with Stile v0.1.1.** When you select a Chrome tab on another output, the tab can become active while the previous window still receives your typing. Check which window has keyboard focus before typing.
 
-The clipboard provider reads up to 50 labels with `richclip list --json --limit 50`. Enter restores the selected item with `richclip restore ID`. Cue closes after a successful restore. Paste normally in the destination application. If restore fails, Cue keeps the query and selection and shows an error. Escape stops Cue from waiting. Richclip can still apply a restore it already accepted. Cue never retries the restore automatically. Clipboard labels stay in memory for the invocation.
+The clipboard provider shows the available MIME types in the detail pane without loading images. When an item has no label, Cue uses its first MIME type as the title, or “Clipboard item” if the list supplies no type. Cue reads up to 50 entries with `richclip list --json --limit 50`. Enter restores the selected item with `richclip restore ID`. Cue closes after a successful restore. Paste normally in the destination application. If restore fails, Cue keeps the query and selection and shows an error. Escape stops Cue from waiting. Richclip can still apply a restore it already accepted. Cue never retries the restore automatically. Clipboard labels stay in memory for the invocation.
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)
@@ -24,6 +24,8 @@ The clipboard provider reads up to 50 labels with `richclip list --json --limit 
 ## Development
 
 Install Rustup, pkg-config, and the development files for Cairo and xkbcommon. The repository pins the Rust toolchain. Run `scripts/all-checks.sh` for formatting, Clippy, renderer and input checks. These checks run without a desktop session. Set `CUE_SCREENSHOT_DIR=target/screenshots` to save the synthetic renderer cases as PNGs.
+
+The stashed-window fixture creates a modal dialog and checks which window receives a key after selection. It uses the River test tools, a C compiler, and GTK 3 development files. Run `python3 tests/stashed_floats.py target/debug/cue /path/to/stile --expect supported` with a Stile build that supports targeted restore. Use `--expect unsupported` with Stile v0.1.1 to check that ordinary window switching still works. The supported run used source tree `ef03a775550749d39906725033c24c60fabe6259`. [Tested Stile revision](https://github.com/dstoc/stile/commit/2292239bbe0b8790c8505be5602d170eb93d96c4)
 
 Set `CUE_TEST_RIVER=1` to run the two-output River fixture as well. The [CI workflow](.github/workflows/ci.yml) lists its packages and pins the Stile binary.
 

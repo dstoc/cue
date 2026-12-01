@@ -216,6 +216,11 @@ def test(cue, runtime):
 
         run("wtype", "-k", "Return")
         restored("reopened the Windows scope", initial)
+        # Erasing two characters with one physical press proves that repeat reaches Cue.
+        run("wtype", "zz")
+        eventually("filtered out all windows", no_match)
+        run("wtype", "-P", "BackSpace", "-s", "1000", "-p", "BackSpace")
+        restored("held Backspace erased both characters and stayed in Windows", initial)
         run("wtype", "-k", "Down")
 
         def next_row():
@@ -241,8 +246,8 @@ def test(cue, runtime):
             initial.save(path / f"river-{output}.png")
             last.save(path / f"river-{output}-scrolled.png")
 
-        run("wtype", "-k", "Escape")
-        restored("left the scrolled Windows scope", outer)
+        run("wtype", "-P", "BackSpace", "-s", "1000", "-p", "BackSpace")
+        restored("held Backspace preserved the parent query and Windows shortcut", outer)
         run("wtype", "-k", "Escape")
         eventually("exclusive focus released", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])
@@ -399,6 +404,7 @@ def test(cue, runtime):
         stale = b"cue: That recently closed entry is no longer available."
         malformed_warning = None
         for snapshot, reply, kind, error in (
+            ("hang", "restore-tab", "tab", b""),
             ("recent-mixed-permission", "restore-tab", "tab", b""),
             ("recent-empty", "restore-window", "window", b""),
             ("recent-partial", "restore-stale-target", "tab", stale),
@@ -424,13 +430,31 @@ def test(cue, runtime):
             assert seen() == [list_live], seen()
             expected = [list_live]
 
-            def enter():
+            def find_shortcut():
                 change_query(notebook, shortcut)
                 eventually("selected Recently Closed shortcut", selected)
+
+            def enter():
                 run("wtype", "-k", "Return")
                 expected.append(list_recent)
                 eventually("one fresh Recent request for scope entry", lambda: seen() == expected)
 
+            find_shortcut()
+            if snapshot == "hang":
+                original = eventually("global Recently Closed query and selection", lambda: selected_frame(output))
+                run("wtype", "-k", "Left")
+                parent = eventually("caret moved within global query", lambda: selected_frame(output, original))
+                started = time.monotonic()
+                enter()
+                marker = runtime / "recent-list-pid"
+                pid = eventually("blocked Recent list process", lambda: marker.exists() and marker.read_text())
+                run("wtype", "-k", "BackSpace")
+                eventually("Backspace reaped blocked Recent list", lambda: not Path(f"/proc/{pid}").exists())
+                # Start before Enter, so the normal three-second command timeout cannot satisfy this check.
+                assert time.monotonic() - started < 2.5, "Recent list survived Backspace until its watchdog"
+                eventually("Backspace restored global query, caret and selected shortcut",
+                           lambda: not different(parent, frame(output)))
+                recent_replies.write_text(f"recent {reply}")
             enter()
             if snapshot in ("recent-empty", "recent-mixed-permission"):
                 if snapshot == "recent-empty":
@@ -447,6 +471,7 @@ def test(cue, runtime):
                 eventually("closed tab and warning absent after leaving the scope",
                            lambda: empty() and not warning())
                 assert seen() == expected
+                find_shortcut()
                 enter()
 
             if kind is None:
@@ -489,7 +514,7 @@ def test(cue, runtime):
             assert (proc.returncode, stderr.strip()) == (int(bool(error)), error)
             assert not stile("get", "state")["exclusive_layer_focus"]
             assert seen() == [*expected, {"args": action, "exclusive": False}], seen()
-        print("Synthetic chromectl Recent: explicit scope and refresh, partial access, empty, "
+        print("Synthetic chromectl Recent: explicit scope, Backspace cancellation and refresh, partial access, empty, "
               "unavailable and oversized lists, tab/window restore after release, and no repeat after stale or timeout.",
               flush=True)
 

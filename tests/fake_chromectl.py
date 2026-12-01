@@ -57,7 +57,8 @@ if reply == "oversized-tabs":
     oversized_tabs(runtime)
     sys.exit(0)
 if reply == "hang":
-    # Leave the outcome unknown after dispatch. Cue must bound the call and never repeat it.
+    if args == ["recent", "--json"]:
+        (runtime / "recent-list-pid").write_text(str(os.getpid()))
     time.sleep(12)
     sys.exit(1)
 if reply == "oversized-recent":

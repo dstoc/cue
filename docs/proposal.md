@@ -41,6 +41,7 @@ Cue has no keyboard-hint footer. While any provider for the current search is st
 ### Navigation
 
 - Up/Down: change selected result.
+- Backspace: delete one character. When a filter or action menu has an empty field, a new Backspace press returns to its parent query and selection. Holding the key preserves that restored query. Backspace in an empty top-level field does nothing.
 - Enter: run the selected result’s primary action, or enter its scope if it is a shortcut.
 - Escape: go back from a nested scope or action menu; close Cue from the top level.
 - Ctrl+Enter: open a searchable palette of actions for the selected result without running its primary action. Enter runs the chosen action. Escape returns to the original query and selection. If the result has no secondary actions, do nothing.
@@ -119,7 +120,9 @@ User-configured commands are deferred pending a decision on the command format a
 
 Cue switches among open windows and workspaces through Stile. Launching applications from `.desktop` files and adding GIO for that purpose are outside Cue’s scope. Load Stile windows and workspaces asynchronously. Both appear directly in global search as well as in their own scopes. Show the application and workspace on window results, and the monitor on workspace results when available. If Stile is unavailable, omit its results without blocking the other providers.
 
-Enter on a window switches to its workspace and focuses the window, including across monitors. Enter on a workspace switches to that workspace. For either action, release Cue’s keyboard focus before asking Stile to switch, and do not restore focus to the old window afterward. Escape without running an action still restores the previous focus.
+Enter on a window switches to its workspace and focuses the window, including across monitors. Enter on a workspace switches to that workspace. For either action, release Cue’s keyboard focus before asking Stile to switch, and do not restore focus to the old window afterward.
+
+When Stile reports support for targeted float restore, include stashed windows and label them **Stashed**. Enter asks Stile to restore the selected window and its stashed transient family to the active workspace and focus the selected window. Application-modal input rules still apply. Unrelated windows stay stashed. On older versions of Stile, omit stashed windows and keep ordinary window switching available. Escape without running an action still restores the previous focus.
 
 With Stile v0.1.1, Cue reads the workspace list and requests the switch in separate calls. A workspace can disappear after any client-side recheck. Stile can then recreate it when handling the switch. An atomic switch to an existing workspace would prevent this race.
 
@@ -135,7 +138,7 @@ Enter on a selected entry releases Cue's exclusive focus and runs `chromectl res
 
 ### Clipboard history
 
-The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Show short text previews or available labels for images and other non-text items.
+The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Do not fetch clipboard data or thumbnails to generate these details.
 
 Pressing Enter on an item runs `richclip restore <id>`. Close the palette after a successful restore. The item becomes the current clipboard; the user pastes it normally. Do not synthesize a paste, duplicate the history, or write clipboard contents to palette logs or disk. If richclip is missing, the restore daemon is unavailable, or the item no longer exists, report an error in the palette without affecting other providers.
 
@@ -147,11 +150,11 @@ The top-level search combines matches from all enabled providers in one ranked l
 - Match titles, descriptions, keywords and secondary metadata.
 - Prefer exact and prefix matches.
 - Consider usage frequency and recency.
-- Preserve selection by result identity when new results arrive, so Enter does not unexpectedly run a different action.
+- Highlight the first ranked match as the query changes and providers return results. Once the user navigates to a row or activates it, keep that item selected while it still matches.
 - Discard stale search responses.
 - Support provider-specific result limits.
 
-With an empty query at the top level, show a short ranked list of likely picks, drawing on recent Chrome tabs, recent clipboard items, and recently used internal scope shortcuts. Blend suggestions across available providers rather than letting one provider fill the list. Show available items immediately and add later suggestions without moving the current selection. Use provider-supplied recency and keep any palette-owned usage record to internal shortcut IDs and timestamps, not clipboard contents or browsing history.
+With an empty query at the top level, show a short ranked list of likely picks, drawing on recent Chrome tabs, recent clipboard items, and recently used internal scope shortcuts. Blend suggestions across available providers rather than letting one provider fill the list. Show available items immediately. Distinguish tabs, clipboard items, windows and workspaces by icon. Add a chevron to shortcuts that enter a scope. Use provider-supplied recency and keep any palette-owned usage record to internal shortcut IDs and timestamps, not clipboard contents or browsing history.
 
 ## Provider architecture
 

@@ -1,6 +1,6 @@
 use cue::{
     adapters::{Error, chrome, recent},
-    palette::Action,
+    palette::{Action, Icon},
 };
 use serde_json::{Value, json};
 
@@ -33,6 +33,8 @@ fn shows_each_top_level_session_once_and_restores_its_exact_ref_and_kind() {
     let [window, tab] = list.items.as_slice() else {
         panic!("expected a closed window and a closed tab")
     };
+    assert_eq!(window.icon, Icon::Window);
+    assert_eq!(tab.icon, Icon::Tab);
     assert_eq!(window.title, "Closed window (2 tabs)");
     assert!(window.subtitle.is_empty());
     assert_eq!(window.metadata, ["Other profile"]);

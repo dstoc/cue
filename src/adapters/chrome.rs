@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use std::{cmp::Reverse, collections::HashSet, num::NonZeroU32};
 
 mod windows;
-pub use windows::{FocusedWindow, WINDOWS_ARGS, focused_window};
+pub use windows::{FocusedWindow, WINDOWS_ARGS, WindowDimensions, focused_window};
 
 pub const LIST_ARGS: [&str; 2] = ["tabs", "--json"];
 const SCOPE: &str = "Chrome Tabs";

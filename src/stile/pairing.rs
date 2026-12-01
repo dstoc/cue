@@ -3,13 +3,16 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connec
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, HashSet},
     env,
     io::{BufRead, BufReader, Write},
-    num::NonZeroU32,
+    num::{NonZeroU16, NonZeroU32},
     os::unix::net::UnixStream,
     path::PathBuf,
     time::Instant,
 };
+
+pub type WindowSizes = BTreeMap<String, (u16, u16)>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Ordinary {
@@ -69,6 +72,10 @@ struct Window {
     workspace: Option<NonZeroU32>,
     visible: bool,
     focused: bool,
+    #[serde(default)]
+    placement: Value,
+    #[serde(default)]
+    observed_dimensions: Value,
 }
 
 impl Window {
@@ -113,6 +120,38 @@ fn other_in_pair<'a>(rows: &'a [Window], anchor: &Ordinary) -> Option<&'a Window
         return None;
     }
     eligible_window(rows, &other.id, &anchor.app)
+}
+
+fn observed_sizes(rows: &[Window], anchor: &Ordinary) -> Option<WindowSizes> {
+    #[derive(Deserialize)]
+    struct Size {
+        width: NonZeroU16,
+        height: NonZeroU16,
+    }
+
+    let mut ids = HashSet::new();
+    let mut sizes = WindowSizes::new();
+    for row in rows {
+        if !ids.insert(&row.id) {
+            return None;
+        }
+        if row.recognized_app().is_none() {
+            continue;
+        }
+        if row.chrome_app()? != anchor.app
+            || !matches!(row.placement.as_str(), Some("tiled" | "floating"))
+        {
+            return None;
+        }
+        // Stile reports the surface's committed size here. Missing or malformed
+        // measurements disable only size matching, including for older Stile replies.
+        let size = Size::deserialize(&row.observed_dimensions).ok()?;
+        sizes.insert(row.id.clone(), (size.width.get(), size.height.get()));
+    }
+    let visible_child = rows
+        .iter()
+        .any(|w| w.visible && w.parent.as_ref().is_some_and(|id| sizes.contains_key(id)));
+    (sizes.len() >= 3 && sizes.contains_key(&anchor.id) && !visible_child).then_some(sizes)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -232,7 +271,7 @@ impl Desktop {
             })
     }
 
-    pub fn other_chrome(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Ordinary> {
+    fn windows_at_origin(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Vec<Window>> {
         let windows =
             self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
         if windows.instance != origin.instance
@@ -244,11 +283,24 @@ impl Desktop {
         {
             return None;
         }
-        let other = other_in_pair(&windows.result, origin)?;
+        Some(windows.result)
+    }
+
+    pub fn other_chrome(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Ordinary> {
+        let rows = self.windows_at_origin(origin, deadline)?;
+        let other = other_in_pair(&rows, origin)?;
         Some(Ordinary {
             id: other.id.clone(),
             ..origin.clone()
         })
+    }
+
+    pub fn visible_chrome_sizes(
+        &mut self,
+        anchor: &Ordinary,
+        deadline: Instant,
+    ) -> Option<WindowSizes> {
+        observed_sizes(&self.windows_at_origin(anchor, deadline)?, anchor)
     }
 
     pub fn focus_if_live(
@@ -257,17 +309,36 @@ impl Desktop {
         anchor: Option<&Ordinary>,
         deadline: Instant,
     ) -> bool {
-        self.focus(target, anchor, deadline) == Some(true)
+        self.focus(target, &target.id, deadline, |rows| {
+            anchor.is_none_or(|anchor| {
+                anchor.instance == target.instance
+                    && anchor.revision == target.revision
+                    && other_in_pair(rows, anchor).is_some_and(|w| w.id == target.id)
+            })
+        }) == Some(true)
+    }
+
+    pub fn focus_if_sizes_match(
+        &mut self,
+        anchor: &Ordinary,
+        id: &str,
+        sizes: &WindowSizes,
+        deadline: Instant,
+    ) -> bool {
+        self.focus(anchor, id, deadline, |rows| {
+            sizes.contains_key(id) && observed_sizes(rows, anchor).as_ref() == Some(sizes)
+        }) == Some(true)
     }
 
     fn focus(
         &mut self,
-        candidate: &Ordinary,
-        anchor: Option<&Ordinary>,
+        origin: &Ordinary,
+        id: &str,
         deadline: Instant,
+        matches_observation: impl FnOnce(&[Window]) -> bool,
     ) -> Option<bool> {
         let state = self.state(deadline)?;
-        if state.instance != candidate.instance || state.revision < candidate.revision {
+        if state.instance != origin.instance || state.revision < origin.revision {
             return None;
         }
         let windows =
@@ -275,22 +346,13 @@ impl Desktop {
         if windows.instance != state.instance || windows.revision != state.revision {
             return None;
         }
-        let window = eligible_window(&windows.result, &candidate.id, &candidate.app)?;
-        if let Some(anchor) = anchor
-            && (anchor.instance != candidate.instance
-                || anchor.revision != candidate.revision
-                || other_in_pair(&windows.result, anchor)?.id != candidate.id)
-        {
+        let window = eligible_window(&windows.result, id, &origin.app)?;
+        let was_focused = state.result.focused_window.as_deref() == Some(id);
+        if window.focused != was_focused || !matches_observation(&windows.result) {
             return None;
         }
-        let was_focused = state.result.focused_window.as_ref() == Some(&candidate.id);
-        if window.focused != was_focused {
-            return None;
-        }
-        let focus = self.request::<super::FocusResult>(
-            json!({"op":"focus_window","window":candidate.id}),
-            deadline,
-        )?;
+        let focus =
+            self.request::<super::FocusResult>(json!({"op":"focus_window","window":id}), deadline)?;
         Some(
             focus.instance == state.instance
                 && focus.revision >= state.revision

@@ -379,3 +379,122 @@ fn pre_overlay_bracket_compares_focus_identity_without_pinning_a_render_revision
     // Equal Stile endpoints alone cannot prove the absence of an unobserved A→B→A.
     // The caller also compares the epochs of the two ordinary Chrome observations.
 }
+
+fn sized_windows() -> Vec<Value> {
+    ["A", "B", "C"]
+        .into_iter()
+        .zip([640, 800, 1024])
+        .map(|(id, width)| {
+            let mut row = named(id, "chromium-browser", id == "A");
+            row["placement"] = json!(if id == "B" { "floating" } else { "tiled" });
+            row["observed_dimensions"] = json!({"width":width,"height":540});
+            row["requested_rect"] = json!({"width":5,"height":6});
+            row["float_rect"] = json!({"width":7,"height":8});
+            row
+        })
+        .collect()
+}
+
+#[test]
+fn rechecks_the_observed_sizes_by_window_id_before_focus() {
+    let rows = sized_windows();
+    let mut reordered = rows.clone();
+    reordered.reverse();
+    wire(
+        vec![
+            (get("windows"), reply(1, 3, json!(rows))),
+            (get("state"), state(2, 5, "A")),
+            (get("windows"), reply(3, 5, json!(reordered))),
+            (
+                json!({"op":"focus_window","window":"B"}),
+                reply(4, 6, json!({"changed":true})),
+            ),
+        ],
+        |desktop| {
+            let anchor = candidate();
+            let sizes = desktop.visible_chrome_sizes(&anchor, deadline()).unwrap();
+            assert_eq!(sizes["A"], (640, 540));
+            assert_eq!(sizes["B"], (800, 540));
+            assert!(desktop.focus_if_sizes_match(&anchor, "B", &sizes, deadline()));
+        },
+    );
+}
+
+#[test]
+fn an_unrelated_application_can_coexist_but_its_dialog_on_chrome_blocks_matching() {
+    let mut rows = sized_windows();
+    rows.push(named("terminal", "foot", false));
+    let read_sizes = |rows: &[Value]| {
+        let windows = serde_json::from_value::<Vec<Window>>(json!(rows)).unwrap();
+        observed_sizes(&windows, &candidate())
+    };
+    assert_eq!(read_sizes(&rows).unwrap().len(), 3);
+    rows[3]["parent"] = json!("B");
+    assert!(read_sizes(&rows).is_none());
+}
+
+#[test]
+fn changed_competitors_or_hidden_targets_cancel_size_based_focus() {
+    let initial = sized_windows();
+    for (index, patch) in [
+        (0, json!({"visible":false})),
+        (1, json!({"placement":"stashed"})),
+        (1, json!({"app_id":"foot"})),
+        (2, json!({"id":"replacement"})),
+        (2, json!({"id":"A"})),
+        (2, json!({"parent":"B", "app_id":"foot"})),
+        (
+            2,
+            json!({"observed_dimensions":{"width":1025,"height":540}}),
+        ),
+        (2, json!({"observed_dimensions":null})),
+    ] {
+        let mut changed = initial.clone();
+        changed[index]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        wire(
+            vec![
+                (get("windows"), reply(1, 3, json!(initial))),
+                (get("state"), state(2, 5, "A")),
+                (get("windows"), reply(3, 5, json!(changed))),
+            ],
+            |desktop| {
+                let anchor = candidate();
+                let sizes = desktop.visible_chrome_sizes(&anchor, deadline()).unwrap();
+                assert!(!desktop.focus_if_sizes_match(&anchor, "B", &sizes, deadline()));
+            },
+        );
+    }
+}
+
+#[test]
+fn optional_size_fields_do_not_disable_the_observed_focus_pair() {
+    for value in [
+        Value::Null,
+        json!({"width":64,"height":0}),
+        json!({"width":65536,"height":1}),
+        json!({"height":1}),
+        json!({"width":"640","height":540}),
+    ] {
+        let mut rows = sized_windows();
+        rows[0]["observed_dimensions"] = value;
+        wire(
+            vec![
+                (get("windows"), reply(1, 3, json!(rows))),
+                (get("state"), state(2, 5, "A")),
+                (get("windows"), reply(3, 5, json!(rows))),
+                (
+                    json!({"op":"focus_window","window":"A"}),
+                    reply(4, 5, json!({"changed":false})),
+                ),
+            ],
+            |desktop| {
+                let anchor = candidate();
+                assert!(desktop.visible_chrome_sizes(&anchor, deadline()).is_none());
+                assert!(desktop.focus_if_live(&anchor, None, deadline()));
+            },
+        );
+    }
+}

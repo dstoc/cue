@@ -1,16 +1,33 @@
 use super::result;
 use serde::{Deserialize, de::IgnoredAny};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU16,
+};
 
 pub const WINDOWS_ARGS: [&str; 2] = ["windows", "--json"];
 
-/// Equality includes every reporting connection, focus epoch and normal window lifetime.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Chrome's outer window width and height, keyed by opaque window reference.
+pub type WindowDimensions = BTreeMap<String, (u16, u16)>;
+
+/// Equality checks focus, connections, epochs and window lifetimes. A resize preserves all four.
+#[derive(Clone, Debug)]
 pub struct FocusedWindow {
     pub profile_id: String,
     pub window_ref: String,
     connections: Connections,
+    dimensions: Option<WindowDimensions>,
 }
+
+impl PartialEq for FocusedWindow {
+    fn eq(&self, other: &Self) -> bool {
+        self.profile_id == other.profile_id
+            && self.window_ref == other.window_ref
+            && self.connections == other.connections
+    }
+}
+
+impl Eq for FocusedWindow {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Connections {
@@ -26,6 +43,20 @@ impl Connections {
 }
 
 impl FocusedWindow {
+    /// Available when every observed window supplied a valid pair of dimensions.
+    pub fn window_dimensions(&self) -> Option<&WindowDimensions> {
+        self.dimensions.as_ref()
+    }
+
+    /// A new complete measurement for the original set of connections and window lifetimes.
+    pub fn live_dimensions(&self, status: Option<i32>, bytes: &[u8]) -> Option<WindowDimensions> {
+        let next = observation(status, bytes)?;
+        if !self.connections.same_windows(&next.connections) {
+            return None;
+        }
+        next.dimensions
+    }
+
     /// Return the other normal window in a complete two-window observation.
     pub fn other_window_ref(&self) -> Option<&str> {
         let windows = &self.connections.windows;
@@ -58,6 +89,14 @@ struct Window {
     window_id: i32,
     window_ref: String,
     focused: bool,
+    #[serde(flatten)]
+    dimensions: Option<OuterSize>,
+}
+
+#[derive(Deserialize)]
+struct OuterSize {
+    width: NonZeroU16,
+    height: NonZeroU16,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +112,7 @@ pub(super) fn valid_identity(value: &str) -> bool {
 struct Observation {
     connections: Connections,
     focused: Option<(String, String)>,
+    dimensions: Option<WindowDimensions>,
 }
 
 fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
@@ -82,6 +122,7 @@ fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
     }
     let mut epochs = BTreeMap::new();
     let mut windows = BTreeMap::new();
+    let mut dimensions = WindowDimensions::new();
     let mut focused = None;
     for profile in snapshot.profiles {
         if !valid_identity(&profile.profile_id) || !valid_identity(&profile.focus_epoch) {
@@ -101,6 +142,12 @@ fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
                 }
                 focused = Some((profile.profile_id.clone(), window.window_ref.clone()));
             }
+            if let Some(size) = window.dimensions {
+                dimensions.insert(
+                    window.window_ref.clone(),
+                    (size.width.get(), size.height.get()),
+                );
+            }
             if windows
                 .insert(
                     window.window_ref,
@@ -119,6 +166,7 @@ fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
         }
     }
     Some(Observation {
+        dimensions: (dimensions.len() == windows.len()).then_some(dimensions),
         connections: Connections { epochs, windows },
         focused,
     })
@@ -131,5 +179,6 @@ pub fn focused_window(status: Option<i32>, bytes: &[u8]) -> Option<FocusedWindow
         profile_id,
         window_ref,
         connections: reading.connections,
+        dimensions: reading.dimensions,
     })
 }

@@ -7,6 +7,9 @@ const PARTIAL: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/windows-par
 const RECEIPT: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt.json");
 const UNKNOWN: &[u8] =
     include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt-unknown.json");
+// dstoc/chromectl 8132930e6c61f6532ef96f1734fdaa349bd792c8, including an unmeasured window.
+const WITH_DIMENSIONS: &[u8] =
+    include_bytes!("fixtures/chromectl-windows-v1/windows-with-dimensions.json");
 
 fn observed(data: &Value) -> Option<chrome::FocusedWindow> {
     chrome::focused_window(Some(0), &serde_json::to_vec(data).unwrap())
@@ -16,6 +19,84 @@ fn changed(path: &str, replacement: Value) -> Value {
     let mut data: Value = serde_json::from_slice(WINDOWS).unwrap();
     *data.pointer_mut(path).unwrap() = replacement;
     data
+}
+
+fn measured_windows() -> Value {
+    let mut data: Value = serde_json::from_slice(WITH_DIMENSIONS).unwrap();
+    data["profiles"][0]["windows"][0]["width"] = json!(1);
+    data["profiles"][0]["windows"][0]["height"] = json!(65535);
+    data["profiles"][1]["windows"][1]["width"] = json!(970);
+    data["profiles"][1]["windows"][1]["height"] = json!(640);
+    data
+}
+
+#[test]
+fn complete_dimensions_follow_window_lifetimes_across_profiles_and_resizes() {
+    let mut data = measured_windows();
+    let before = observed(&data).unwrap();
+    let background = data["profiles"][0]["windows"][0]["window_ref"]
+        .as_str()
+        .unwrap();
+    let measurements = before.window_dimensions().unwrap();
+    assert_eq!(measurements.len(), 3);
+    // These two normal windows share numeric ID 7 in different profiles.
+    assert_eq!(measurements[background], (1, 65535));
+    assert_eq!(measurements[&before.window_ref], (1280, 720));
+    data["profiles"][1]["windows"][0]["width"] = json!(1440);
+    assert_eq!(observed(&data), Some(before.clone()));
+    data["profiles"][1]["windows"][0]["focused"] = json!(false);
+    let resized = serde_json::to_vec(&data).unwrap();
+    assert!(before.still_live(Some(0), &resized));
+    assert_eq!(
+        before.live_dimensions(Some(0), &resized).unwrap()[&before.window_ref],
+        (1440, 720)
+    );
+
+    data["profiles"][1]["windows"][0]["window_ref"] = json!("replacement");
+    assert!(
+        before
+            .live_dimensions(Some(0), &serde_json::to_vec(&data).unwrap())
+            .is_none()
+    );
+    assert!(before.live_dimensions(Some(1), &resized).is_none());
+}
+
+#[test]
+fn incomplete_or_invalid_dimensions_preserve_ordinary_focus_and_lifetime_checks() {
+    let original = chrome::focused_window(Some(0), WINDOWS).unwrap();
+    for bytes in [WINDOWS, WITH_DIMENSIONS] {
+        let next = chrome::focused_window(Some(0), bytes).unwrap();
+        assert_eq!(original, next);
+        assert!(next.window_dimensions().is_none());
+        assert!(original.still_live(Some(0), bytes));
+        assert!(original.live_dimensions(Some(0), bytes).is_none());
+    }
+    for field in ["width", "height"] {
+        let mut data = measured_windows();
+        data["profiles"][1]["windows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        for invalid in [
+            None,
+            Some(json!(0)),
+            Some(json!(-1)),
+            Some(json!(65536)),
+            Some(json!(720.5)),
+            Some(json!("720")),
+            Some(json!(true)),
+            Some(Value::Null),
+        ] {
+            if let Some(value) = invalid {
+                data["profiles"][1]["windows"][0][field] = value;
+            }
+            let bytes = serde_json::to_vec(&data).unwrap();
+            let next = chrome::focused_window(Some(0), &bytes).unwrap();
+            assert_eq!(original, next);
+            assert!(next.window_dimensions().is_none());
+            assert!(original.still_live(Some(0), &bytes));
+        }
+    }
 }
 
 #[test]

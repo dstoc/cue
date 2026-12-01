@@ -1,0 +1,148 @@
+//! Window and workspace snapshots from the Stile v1 CLI.
+use crate::palette::{Action, Item, LoadError};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::num::NonZeroU32;
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Windows,
+    Workspaces,
+}
+
+#[derive(Deserialize)]
+struct Reply<T> {
+    version: u32,
+    ok: bool,
+    instance: String,
+    result: T,
+}
+
+fn reply<T: DeserializeOwned>(bytes: &[u8]) -> Result<Reply<T>, LoadError> {
+    let value: Reply<T> = serde_json::from_slice(bytes).map_err(|_| LoadError::Unavailable)?;
+    if value.version == 1
+        && value.ok
+        && !value.instance.is_empty()
+        && !value.instance.contains('\0')
+    {
+        Ok(value)
+    } else {
+        Err(LoadError::Unavailable)
+    }
+}
+
+#[derive(Deserialize)]
+struct Window {
+    id: String,
+    title: Option<String>,
+    app_id: Option<String>,
+    workspace: Option<NonZeroU32>,
+}
+
+#[derive(Deserialize)]
+struct Workspace {
+    number: NonZeroU32,
+    output: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FocusResult {
+    #[serde(rename = "changed")]
+    _changed: bool,
+}
+
+impl Source {
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Workspaces => "workspaces",
+        }
+    }
+
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::Workspaces => "Workspaces",
+        }
+    }
+
+    pub fn load(
+        self,
+        mut run: impl FnMut(&[&str]) -> Result<Vec<u8>, LoadError>,
+    ) -> Result<Vec<Item>, LoadError> {
+        let bytes = run(&["get", self.provider()])?;
+        let scope = self.scope();
+        let mut items = vec![Item::new("scope", scope, "", Action::Scope(scope.into()))];
+        match self {
+            Self::Windows => {
+                let reply: Reply<Vec<Window>> = reply(&bytes)?;
+                for window in reply.result {
+                    // Stile cannot focus a stashed window.
+                    let Some(number) = window.workspace else {
+                        continue;
+                    };
+                    if window.id.is_empty() || window.id.contains('\0') {
+                        return Err(LoadError::Unavailable);
+                    }
+                    let app = window.app_id.filter(|s| !s.trim().is_empty());
+                    let title = window
+                        .title
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| app.clone())
+                        .unwrap_or_else(|| "Untitled window".into());
+                    let mut item = self.item(&reply.instance, &window.id, title);
+                    item.subtitle = match app.filter(|app| app != &item.title) {
+                        Some(app) => format!("{app} · Workspace {number}"),
+                        None => format!("Workspace {number}"),
+                    };
+                    items.push(item);
+                }
+            }
+            Self::Workspaces => {
+                let reply: Reply<Vec<Workspace>> = reply(&bytes)?;
+                for ws in reply.result {
+                    let mut item = self.item(
+                        &reply.instance,
+                        &ws.number.to_string(),
+                        format!("Workspace {}", ws.number),
+                    );
+                    item.subtitle = ws.output.unwrap_or_default();
+                    items.push(item);
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    fn item(self, instance: &str, target: &str, title: String) -> Item {
+        Item::new(
+            format!("{instance}\0{target}"),
+            title,
+            self.scope(),
+            Action::Run("focus".into()),
+        )
+    }
+
+    /// Call after the overlay has released exclusive focus.
+    pub fn activate(
+        self,
+        id: &str,
+        mut run: impl FnMut(&[&str]) -> Result<Vec<u8>, LoadError>,
+    ) -> Result<(), LoadError> {
+        let (instance, target) = id.split_once('\0').ok_or(LoadError::Unavailable)?;
+        // A number can disappear after enumeration. Stile creates an unknown
+        // workspace on demand, so recheck immediately before the switch.
+        if !self.load(&mut run)?.iter().any(|item| item.id == id) {
+            return Err(LoadError::Unavailable);
+        }
+        let bytes = match self {
+            Self::Windows => run(&["focus", "--window", target])?,
+            Self::Workspaces => run(&["workspace", target])?,
+        };
+        let result: Reply<FocusResult> = reply(&bytes)?;
+        if result.instance == instance {
+            Ok(())
+        } else {
+            Err(LoadError::Unavailable)
+        }
+    }
+}

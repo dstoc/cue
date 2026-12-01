@@ -10,6 +10,7 @@ use calloop_wayland_source::WaylandSource;
 use cue::{
     palette::{Effect, LoadError, Palette},
     render,
+    stile::Source,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, SurfaceData},
@@ -59,8 +60,7 @@ pub fn run() -> Result<Effect> {
     layer.set_exclusive_zone(0);
     request_available_size(&layer);
 
-    let mut palette = Palette::empty();
-    let pending = palette.start_snapshot("sample");
+    let mut queries = providers::Queries::default();
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -72,7 +72,7 @@ pub fn run() -> Result<Effect> {
         layer,
         scale,
         opened,
-        palette,
+        palette: Palette::empty(),
         size: None,
         dirty: true,
         awaiting_frame: false,
@@ -83,16 +83,19 @@ pub fn run() -> Result<Effect> {
         .insert(events.handle())
         .map_err(|e| e.error)?;
 
-    events
-        .handle()
-        .insert_source(providers::samples(), move |event, _, overlay| {
-            let result = match event {
-                channel::Event::Msg(items) => Ok(items),
-                channel::Event::Closed => Err(LoadError::Unavailable),
-            };
-            overlay.dirty |= overlay.palette.finish_snapshot(pending, result);
-        })
-        .map_err(|e| e.error)?;
+    for source in [Source::Windows, Source::Workspaces] {
+        let ticket = overlay.palette.start_snapshot(source.provider());
+        events
+            .handle()
+            .insert_source(queries.start(source), move |event, _, overlay| {
+                let result = match event {
+                    channel::Event::Msg(result) => result,
+                    channel::Event::Closed => Err(LoadError::Unavailable),
+                };
+                overlay.dirty |= overlay.palette.finish_snapshot(ticket, result);
+            })
+            .map_err(|e| e.error)?;
+    }
 
     let terminal = loop {
         events.dispatch(None, &mut overlay)?;
@@ -112,6 +115,7 @@ pub fn run() -> Result<Effect> {
     // Destroy the exclusive layer before a caller requests a new focus destination.
     drop(overlay);
     conn.roundtrip()?;
+    drop(queries);
     Ok(terminal)
 }
 

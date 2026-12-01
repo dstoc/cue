@@ -66,11 +66,10 @@ def test(cue, runtime):
         if len(rows) == 2 and all(o.get("visible_workspace") for o in rows):
             return rows
 
-    def receiver(row, index):
-        workspace = row["visible_workspace"]
+    def receiver(workspace):
         stile("workspace", str(workspace))
         known = {w["id"] for w in stile("get", "windows")}
-        log = runtime / f"receiver-{index}"
+        log = runtime / f"receiver-{workspace}"
         with log.open("wb") as output:
             start("stdbuf", "-oL", "wev", "-f", "wl_pointer:enter", "-f", "wl_pointer:leave",
                   "-f", "wl_keyboard:key", stdout=output)
@@ -86,9 +85,20 @@ def test(cue, runtime):
         changes = re.findall(r"wl_pointer\] (enter|leave):", log.read_text())
         return changes and changes[-1] == "enter"
 
+    def open_palette():
+        run("wtype", "-k", "F8")
+        eventually("exclusive layer focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+
+    def selected_frame(output, previous=None):
+        image = frame(output)
+        if color_bounds(image, "#455740") and (previous is None or different(previous, image)):
+            # Wait for typing, incoming rows, and compositor repaint to settle.
+            if not different(image, frame(output)):
+                return image
+
     def exercise(focused, adjacent, before_key, after_key):
-        output, original, source_log = focused
-        other, neighbor, peer_log = adjacent
+        output, _, original, source_log = focused
+        other, _, neighbor, peer_log = adjacent
         stile("--warp", "focus", "--window", neighbor)
         stile("cursor", "warp", "focused")
         pointer.motion(1, 1, 0)
@@ -102,35 +112,27 @@ def test(cue, runtime):
         peer_frame = frame(other)
 
         start_time = time.monotonic()
-        run("wtype", "-k", "F8")
-        eventually("exclusive layer focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+        open_palette()
 
         run("wtype", "x")
 
         def no_match():
             image = frame(output)
             return color_bounds(image, "#242620") and not color_bounds(image, "#455740")
-        eventually("first key filtered every sample row", no_match)
+        eventually("first key filtered the synthetic desktop", no_match)
         elapsed = (time.monotonic() - start_time) * 1000
         print(f"{output}, F8 injection to observed filtering: {elapsed:.0f} ms "
               "(upper bound including wtype, polling and frame reads)", flush=True)
         assert not different(peer_frame, frame(other))
         assert not key_reached(source_log, "x") and not key_reached(peer_log, "x")
 
-        def selected_frame(previous=None):
-            image = frame(output)
-            if color_bounds(image, "#455740") and (previous is None or different(previous, image)):
-                # Wait for typing, incoming rows, and compositor repaint to settle.
-                if not different(image, frame(output)):
-                    return image
-
         def restored(description, expected):
             eventually(description, lambda: not different(expected, frame(output)))
 
-        run("wtype", "-k", "BackSpace", "Sample results")
-        outer = eventually("scope shortcut selected by its global query", selected_frame)
+        run("wtype", "-k", "BackSpace", "Windows")
+        outer = eventually("Windows shortcut selected by its global query", lambda: selected_frame(output))
         run("wtype", "-k", "Return")
-        initial = eventually("entered the sample scope", lambda: selected_frame(outer))
+        initial = eventually("entered the Windows scope", lambda: selected_frame(output, outer))
         first_row = color_bounds(initial, "#455740")
         left, top, right, bottom = color_bounds(initial, "#242620")
         assert abs(left - (initial.width - right)) <= 4, "overlay is not horizontally centered"
@@ -158,26 +160,21 @@ def test(cue, runtime):
         run("wtype", "-k", "BackSpace")
         eventually("deleted composed character", lambda:
                    not different(initial, frame(output)))
-        run("wtype", "2")
-        filtered = eventually("typed a query inside the sample scope", lambda: selected_frame(initial))
+        run("wtype", "Workspace")
+        filtered = eventually("found real windows by workspace metadata",
+                              lambda: selected_frame(output, initial))
         run("wtype", "-k", "Down")
-        target = eventually("selected another matching sample", lambda: selected_frame(filtered))
+        target = eventually("selected another matching window", lambda: selected_frame(output, filtered))
         assert color_bounds(target, "#455740")[1] > color_bounds(filtered, "#455740")[1]
+        # Stile windows only have a primary action. Ctrl+Enter must leave Cue open.
         run("wtype", "-M", "ctrl", "-k", "Return", "-m", "ctrl")
-        actions = eventually("opened actions for the selected sample", lambda: selected_frame(target))
-        run("wtype", "Search")
-        action_query = eventually("searched the action menu", lambda: selected_frame(actions))
-        run("wtype", "-k", "Return")
-        restored("action opened a fresh sample scope", initial)
+        restored("Ctrl+Enter left a window without secondary actions selected", target)
+        assert stile("get", "state")["exclusive_layer_focus"]
         run("wtype", "-k", "Escape")
-        restored("Escape restored the action search", action_query)
-        run("wtype", "-k", "Escape")
-        restored("Escape restored the scoped query and its nondefault selection", target)
-        run("wtype", "-k", "Escape")
-        restored("Escape restored the global query and selected shortcut", outer)
+        restored("Escape restored the global query and Windows shortcut", outer)
 
         run("wtype", "-k", "Return")
-        restored("reopened the sample scope", initial)
+        restored("reopened the Windows scope", initial)
         run("wtype", "-k", "Down")
 
         def next_row():
@@ -201,20 +198,52 @@ def test(cue, runtime):
             path = Path(directory)
             path.mkdir(parents=True, exist_ok=True)
             initial.save(path / f"river-{output}.png")
-            action_query.save(path / f"river-{output}-actions.png")
             last.save(path / f"river-{output}-scrolled.png")
 
         run("wtype", "-k", "Escape")
-        restored("left the scrolled sample scope", outer)
+        restored("left the scrolled Windows scope", outer)
         run("wtype", "-k", "Escape")
         eventually("exclusive focus released", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])
         run("wtype", after_key)
         eventually("original receiver got the post-Escape key", lambda: key_reached(source_log, after_key))
         assert has_pointer(peer_log) and not key_reached(peer_log, after_key)
-        print(f"{output}: nested Escape restored the action search, selected sample, and global "
-              f"shortcut. Top-level Escape returned keys to the receiver with the pointer on {other}.",
-              flush=True)
+        print(f"{output}: Escape restored the global query and then keyboard input. "
+              f"The pointer stayed on {other}.", flush=True)
+
+    def switch(source, dest, scope, marker):
+        output, _, _, source_log = source
+        other, workspace, window, dest_log = dest
+        open_palette()
+
+        # Windows match their app ID globally. Workspaces match their output name.
+        query = "wev" if scope == "Windows" else other
+        run("wtype", query)
+        global_results = eventually("global " + scope, lambda: selected_frame(output))
+        run("wtype", *(["-k", "BackSpace"] * len(query)), scope)
+        shortcut = eventually(scope + " shortcut", lambda: selected_frame(output, global_results))
+        run("wtype", "-k", "Return", query)
+        scoped_results = eventually(scope + " results", lambda: selected_frame(output, shortcut))
+        _, first_y, _, _ = color_bounds(global_results, "#455740")
+        rows = (0, first_y, global_results.width, global_results.height)
+        assert not different(global_results.crop(rows), scoped_results.crop(rows)), (
+            f"{scope} returned different rows for the same global and scoped query")
+
+        run("wtype", *(["-k", "BackSpace"] * len(query)), f"Workspace {workspace}")
+        eventually("destination workspace selected", lambda: selected_frame(output, scoped_results))
+        run("wtype", "-k", "Return")
+        eventually("exclusive focus released before key delivery", lambda:
+                   not stile("get", "state")["exclusive_layer_focus"])
+        eventually("Stile focused the destination", lambda:
+                   stile("get", "focused")["window"]["id"] == window)
+
+        # Each marker is new for this switch. Only its destination may receive it.
+        assert not key_reached(dest_log, marker) and not key_reached(source_log, marker)
+        run("wtype", marker)
+        eventually("destination receiver got " + marker, lambda: key_reached(dest_log, marker))
+        assert all(not key_reached(log, marker) for log in runtime.glob("receiver-*")
+                   if log != dest_log)
+        print(f"{scope}: {other} received {marker} after Cue released focus on {output}.", flush=True)
 
     try:
         start("river", "-no-xwayland", "-c",
@@ -236,8 +265,12 @@ def test(cue, runtime):
 
         # Keep a keyboard attached between individual wtype commands.
         start("wtype", "-", stdin=subprocess.PIPE)
-        original, source_log = receiver(source, 0)
-        neighbor, peer_log = receiver(peer, 1)
+        # A client keeps each extra workspace allocated. Their workspace numbers
+        # distinguish the window subtitles and put more rows in Cue than fit.
+        for workspace in (30, 33, 34, 35, 36, 37, 38, 39, 40):
+            receiver(workspace)
+        original, source_log = receiver(source["visible_workspace"])
+        neighbor, peer_log = receiver(peer["visible_workspace"])
         # A headless seat has no pointer until a virtual device attaches. Keep the
         # connection open throughout the test so real wl_pointer events reach wev.
         run("pywayland-scanner", "-o", runtime / "protocols", "-i",
@@ -256,11 +289,12 @@ def test(cue, runtime):
                                 ZwlrVirtualPointerManagerV1, 1)
         pointer = manager.create_virtual_pointer(None)
         display.roundtrip()
-        for focused, adjacent, before_key, after_key in (
-            ((output, original, source_log), (other, neighbor, peer_log), "q", "z"),
-            ((other, neighbor, peer_log), (output, original, source_log), "b", "j"),
-        ):
-            exercise(focused, adjacent, before_key, after_key)
+        first = (output, source["visible_workspace"], original, source_log)
+        second = (other, peer["visible_workspace"], neighbor, peer_log)
+        exercise(first, second, "q", "z")
+        exercise(second, first, "b", "j")
+        switch(second, first, "Windows", "k")
+        switch(first, second, "Workspaces", "m")
     finally:
         if display is not None:
             display.disconnect()

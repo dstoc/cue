@@ -125,6 +125,8 @@ Verify Stile window and workspace switching across two monitors by checking whic
 
 For a Chrome tab, pass its exact reference to chromectl. Chrome activates the tab and requests focus for the window that contains it. Treat window focus as best effort. On River 0.5.2 with Stile v0.1.1, the previously focused window can still receive keys even after Chrome acknowledges the request. Verify tab activation and the window request separately, and record which page receives keyboard input on the two-output fixture.
 
+The [passive window pairing experiment](chrome-window-pairing.md) examines whether an ordinary focus change can identify a Chrome window and its Stile toplevel before Cue opens.
+
 ### Clipboard history
 
 The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Show short text previews or available labels for images and other non-text items.

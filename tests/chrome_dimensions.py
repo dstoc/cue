@@ -3,7 +3,7 @@ import json
 import secrets
 import time
 
-from chrome_handoff import send_and_observe, wait
+from chrome_handoff import send_and_observe, wait, wait_for_ordinary_desktop
 
 
 def exercise(binary, browser, run, stile, tabs, source_output, target_output, evidence, exit_file, mutations):
@@ -37,8 +37,11 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
             ref = tabs()[name]["tab_ref"]
             assert json.loads(run(binary, "focus", ref, "--json", desktop=False))["tab_activated"]
         stile("--no-warp", "focus", "--window", pairs[origin][0])
-        wait("exactly the ordinary window claims Chrome focus", lambda:
-             {ref for ref, row in chrome_windows().items() if row["focused"]} == {pairs[origin][1]})
+        def ordinary_view():
+            rows = chrome_windows()
+            if {ref for ref, row in rows.items() if row["focused"]} == {pairs[origin][1]}:
+                return rows
+        wait("exactly the ordinary window claims Chrome focus", ordinary_view)
         assert send_and_observe(run, tabs, "p" + secrets.token_hex(3), tabs()) == page
         target = tabs()["Juniper"]
         assert not target["active"]
@@ -50,6 +53,7 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
         drop = evidence / "drop-size-read"
         if drop_size_read:
             drop.touch()
+        wait_for_ordinary_desktop(stile, pairs[origin][0], ordinary_view)
         run("wtype", "-k", "F8")
         wait("Cue took exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
         wait("Cue loaded the Chrome tabs", (evidence / "list").is_file)

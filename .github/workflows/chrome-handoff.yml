@@ -29,7 +29,8 @@ jobs:
         run: |
           rustup toolchain install
           cargo build --locked
-      - name: Prepare a two-output River desktop
+      - id: desktop
+        name: Prepare a two-output River desktop
         run: |
           fixture=$(mktemp -d /tmp/cue-ci-XXXXXX)
           echo "CUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
@@ -76,7 +77,8 @@ jobs:
             "$fixture/cue" producer/target/debug/chromectl "$BROWSER" --shared "$fixture" \
             --desktop-container cue-desktop --specimens producer/fixtures/v1 \
             --recent-sessions producer/scripts/live-sessions.py
-      - name: Measure three known Chrome and Stile window pairs
+      - name: Verify size-based keyboard delivery on two River outputs
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' }}
         env:
           BROWSER: ${{ steps.browser.outputs.chrome-path }}
         run: |

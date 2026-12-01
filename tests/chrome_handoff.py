@@ -26,6 +26,34 @@ def wait(label, probe, timeout=20):
     raise AssertionError(f"Timed out waiting for {label}")
 
 
+def wait_for_ordinary_desktop(stile, window, observe):
+    # The disposable browsers can still resize and wake their native hosts after mapping.
+    # Sample only before F8. Cue gets no fixture data or retries.
+    last_revision = since = None
+    def ready():
+        nonlocal last_revision, since
+        before = stile("get", "state")
+        start = time.monotonic()
+        first, second = observe(), observe()
+        elapsed = time.monotonic() - start
+        after = stile("get", "state")
+        if (not first or first != second or elapsed > 0.110
+                or before["instance"] != after["instance"] or before["revision"] != after["revision"]
+                or any(s["locked"] or s["exclusive_layer_focus"] or s["focused_window"] != window
+                       for s in (before, after))):
+            last_revision = None
+            return
+        revision = (after["instance"], after["revision"])
+        if revision != last_revision:
+            last_revision, since = revision, start
+            return
+        if time.monotonic() - since >= 0.3:
+            print(f"Before F8: Stile revision {revision[1]} stable for at least 300 ms; "
+                  f"two stock Chrome reads took {elapsed * 1000:.0f} ms.", flush=True)
+            return second
+    return wait("settled ordinary Stile window and bounded Chrome readings before F8", ready)
+
+
 def synthetic_page(name):
     # Only trusted DOM events update the title. Chrome's tabs API lets the test
     # read the result without a debugger connection or extension changes.
@@ -367,7 +395,10 @@ def test(args, root):
         if args.preflight:
             return
         starting_claims = set() if args.case == "unconnected" else {ordinary}
-        fixture_view = wait("stock Chrome reports the expected ordinary focus", lambda: observes(starting_claims))
+        if args.case in ("cross", "learned", "mismatch", "expired"):
+            fixture_view = wait_for_ordinary_desktop(stile, origin, lambda: observes(starting_claims))
+        else:
+            fixture_view = wait("stock Chrome reports the expected ordinary focus", lambda: observes(starting_claims))
         target_ref = fixture_view[target_identity]["window_ref"]
         if args.case == "known":
             # The older research control acquired these pairs before Cue opened. Keep them

@@ -143,6 +143,7 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Recent, Error> {
 
 pub fn list_error(error: Error) -> &'static str {
     match error {
+        Error::TooLarge => "Recently Closed data is too large to load.",
         Error::PermissionDenied => "Recently Closed is off in the connected profiles.",
         Error::InvalidCommand => "This chromectl version does not support Recently Closed.",
         Error::TimedOut => "Chrome timed out loading recently closed entries.",

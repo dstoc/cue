@@ -60,6 +60,27 @@ if reply == "hang":
     # Leave the outcome unknown after dispatch. Cue must bound the call and never repeat it.
     time.sleep(12)
     sys.exit(1)
+if reply == "oversized-recent":
+    # Each profile fits in one native message with fewer than 25 entries.
+    # Stream the valid aggregate without storing a 32 MiB fixture file.
+    (runtime / "recent-overflow-pid").write_text(str(os.getpid()))
+    out = sys.stdout.buffer
+    out.write(b'{"schema_version":1,"sessions":[')
+    long_url = "https://example.invalid/" + "a" * (40 * 1024)
+    for profile in range(36):
+        connection = f"{profile:032x}"
+        for entry in range(24):
+            if profile or entry:
+                out.write(b",")
+            row = {"session_ref": f"s1.{connection}.d0be403d-9770-446f-b5cf-{entry:012x}",
+                   "profile_id": connection, "profile_label": None, "kind": "tab",
+                   "last_modified_s": 1700000000, "title": "Oversized fixture entry",
+                   "url": long_url, "tab_count": 1}
+            out.write(json.dumps(row, separators=(",", ":")).encode())
+    out.write(b'],"warnings":[]}\n')
+    out.flush()
+    time.sleep(12)  # The bounded reader must stop the command without waiting for EOF.
+    sys.exit(0)
 payload = (fixtures / f"{reply}.json").read_bytes()
 sys.stdout.buffer.write(payload)
 sys.exit(1 if "error" in json.loads(payload) else 0)

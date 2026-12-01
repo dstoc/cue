@@ -4,6 +4,8 @@ Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-fo
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
+With a Stile build that supports targeted float restore, select a **Stashed** result to bring back that window and its attached dialogs. The rest of the stash stays hidden. Stile v0.1.1 does not support this action; Cue lists only windows it can focus.
+
 Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. On Enter, Cue releases the keyboard and passes the selected tab's opaque reference to `chromectl focus`. Chrome activates that tab and attempts to focus its containing window. The CLI reports tab activation and acknowledgement of the window request separately. [Supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md)
 
 Cue accepts up to 32 MiB for the combined list of open tabs across all profiles. If the list exceeds that limit, Cue omits the tab results and shows “Chrome returned too much tab data to load.” You can still search other providers.

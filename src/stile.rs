@@ -36,6 +36,19 @@ struct Window {
     title: Option<String>,
     app_id: Option<String>,
     workspace: Option<NonZeroU32>,
+    placement: Option<String>,
+}
+
+impl Window {
+    fn is_stashed(&self) -> bool {
+        self.workspace.is_none() && self.placement.as_deref() == Some("stashed")
+    }
+}
+
+#[derive(Deserialize)]
+struct Capabilities {
+    #[serde(default)]
+    targeted_float_restore: bool,
 }
 
 #[derive(Deserialize)]
@@ -46,8 +59,7 @@ struct Workspace {
 
 #[derive(Deserialize)]
 struct FocusResult {
-    #[serde(rename = "changed")]
-    _changed: bool,
+    changed: bool,
 }
 
 impl Source {
@@ -75,10 +87,18 @@ impl Source {
         match self {
             Self::Windows => {
                 let reply: Reply<Vec<Window>> = reply(&bytes)?;
+                let supports_restore = reply.result.iter().any(Window::is_stashed)
+                    && run(&["get", "capabilities"])
+                        .ok()
+                        .and_then(|bytes| self::reply::<Capabilities>(&bytes).ok())
+                        .is_some_and(|caps| {
+                            caps.instance == reply.instance && caps.result.targeted_float_restore
+                        });
                 for window in reply.result {
-                    // Stile cannot focus a stashed window.
-                    let Some(number) = window.workspace else {
-                        continue;
+                    let location = match window.workspace {
+                        Some(number) => format!("Workspace {number}"),
+                        None if supports_restore && window.is_stashed() => "Stashed".into(),
+                        None => continue,
                     };
                     if window.id.is_empty() || window.id.contains('\0') {
                         return Err(LoadError::Unavailable);
@@ -90,9 +110,12 @@ impl Source {
                         .or_else(|| app.clone())
                         .unwrap_or_else(|| "Untitled window".into());
                     let mut item = self.item(&reply.instance, &window.id, title);
+                    if window.workspace.is_none() {
+                        item.primary = Action::Run("restore".into());
+                    }
                     item.subtitle = match app.filter(|app| app != &item.title) {
-                        Some(app) => format!("{app} · Workspace {number}"),
-                        None => format!("Workspace {number}"),
+                        Some(app) => format!("{app} · {location}"),
+                        None => location,
                     };
                     items.push(item);
                 }
@@ -126,20 +149,32 @@ impl Source {
     pub fn activate(
         self,
         id: &str,
+        action: &str,
         mut run: impl FnMut(&[&str]) -> Result<Vec<u8>, LoadError>,
     ) -> Result<(), LoadError> {
         let (instance, target) = id.split_once('\0').ok_or(LoadError::Unavailable)?;
         // A number can disappear after enumeration. Stile creates an unknown
         // workspace on demand, so recheck immediately before the switch.
-        if !self.load(&mut run)?.iter().any(|item| item.id == id) {
+        if !self.load(&mut run)?.iter().any(|item| {
+            item.id == id && matches!(&item.primary, Action::Run(current) if current == action)
+        }) {
             return Err(LoadError::Unavailable);
         }
-        let bytes = match self {
-            Self::Windows => run(&["focus", "--window", target])?,
-            Self::Workspaces => run(&["workspace", target])?,
+        let bytes = match (self, action) {
+            (Self::Windows, "focus") => run(&["focus", "--window", target])?,
+            (Self::Windows, "restore") => run(&[
+                "floats",
+                "restore",
+                "--window",
+                target,
+                "--instance",
+                instance,
+            ])?,
+            (Self::Workspaces, "focus") => run(&["workspace", target])?,
+            _ => return Err(LoadError::Unavailable),
         };
         let result: Reply<FocusResult> = reply(&bytes)?;
-        if result.instance == instance {
+        if result.instance == instance && (action != "restore" || result.result.changed) {
             Ok(())
         } else {
             Err(LoadError::Unavailable)

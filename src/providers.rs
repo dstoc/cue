@@ -151,11 +151,11 @@ impl Source {
         self.failed(Error::Unavailable)
     }
 
-    fn activate(self, id: &str) -> Result<Option<&'static str>, &'static str> {
+    fn activate(self, id: &str, action: &str) -> Result<Option<&'static str>, &'static str> {
         let cancelled = AtomicBool::new(false);
         match self {
             Self::Stile(source) => source
-                .activate(id, |args| stile_command(args, &cancelled))
+                .activate(id, action, |args| stile_command(args, &cancelled))
                 .map(|()| None)
                 .map_err(|why| match why {
                     LoadError::TimedOut => "Stile timed out while switching targets",
@@ -228,7 +228,12 @@ pub fn activate(
 ) -> Result<Option<&'static str>, &'static str> {
     Source::ALL
         .into_iter()
-        .find(|source| source.id() == provider && action == "focus")
+        .find(|source| {
+            source.id() == provider
+                && (action == "focus"
+                    || (action == "restore"
+                        && matches!(source, Source::Stile(stile::Source::Windows))))
+        })
         .ok_or("unknown action")?
-        .activate(id)
+        .activate(id, action)
 }

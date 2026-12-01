@@ -111,6 +111,7 @@ enum Row {
 #[derive(Default)]
 pub struct Palette {
     sources: BTreeMap<&'static str, Snapshot>,
+    action_error: Option<&'static str>,
     generation: u64,
     frame: Frame,
     history: Vec<(Frame, Option<Key>)>,
@@ -169,14 +170,24 @@ impl Palette {
         true
     }
 
+    /// Show a fixed error from the user's last action until they edit, navigate or try again.
+    pub fn report_action_error(&mut self, message: &'static str) {
+        self.action_error = Some(message);
+    }
+
     pub fn notices(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.sources
-            .iter()
-            .filter_map(|(provider, source)| match &self.frame.scope {
-                Scope::Global => source.notice,
-                Scope::Provider(current, _) if current == provider => source.notice,
-                _ => None,
-            })
+        let provider_notices =
+            self.sources
+                .iter()
+                .filter_map(|(provider, source)| match &self.frame.scope {
+                    Scope::Global => source.notice,
+                    Scope::Provider(current, _) if current == provider => source.notice,
+                    _ => None,
+                });
+        // The compact header gives the user's last action priority over background warnings.
+        self.action_error
+            .into_iter()
+            .chain(provider_notices.take_while(|_| self.action_error.is_none()))
     }
 
     pub fn loading(&self) -> bool {
@@ -196,6 +207,7 @@ impl Palette {
     }
 
     pub fn activate(&mut self, alternatives: bool) -> Effect {
+        self.action_error = None;
         let Some(key) = self.selected_key() else {
             return Effect::Stay;
         };
@@ -225,6 +237,7 @@ impl Palette {
     }
 
     pub fn back(&mut self) -> Effect {
+        self.action_error = None;
         if let Some((frame, selected)) = self.history.pop() {
             self.frame = frame;
             self.refresh(selected);
@@ -326,6 +339,7 @@ impl Palette {
     }
 
     fn filter(&mut self) {
+        self.action_error = None;
         self.refresh(self.selected_key());
     }
 
@@ -335,19 +349,27 @@ impl Palette {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        self.frame.selected = self
+        let selected = self
             .frame
             .selected
             .saturating_add_signed(delta)
             .min(self.matches.len().saturating_sub(1));
+        self.select(selected);
         self.reveal_selection();
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.frame.selected != index {
+            self.frame.selected = index;
+            self.action_error = None;
+        }
     }
 
     /// Select a visible row. Return false for empty space below the results.
     pub fn select_visible(&mut self, offset: usize) -> bool {
         let index = self.frame.first.saturating_add(offset);
         if offset < self.capacity && index < self.matches.len() {
-            self.frame.selected = index;
+            self.select(index);
             true
         } else {
             false
@@ -368,7 +390,7 @@ impl Palette {
             .first
             .saturating_add(self.capacity - 1)
             .min(self.matches.len() - 1);
-        self.frame.selected = self.frame.selected.clamp(self.frame.first, last);
+        self.select(self.frame.selected.clamp(self.frame.first, last));
     }
 
     pub fn insert(&mut self, text: &str) {

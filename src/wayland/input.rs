@@ -110,6 +110,7 @@ impl Overlay {
         let modifiers = input.modifiers;
         match event.keysym {
             Keysym::Escape => {
+                self.cancel_restore();
                 let effect = self.palette.back();
                 self.apply(effect);
             }

@@ -6,7 +6,7 @@
 
 Cue is a system-wide, keyboard-first command palette for Linux/Wayland. Its design borrows the visual style and interaction mechanics of `dstoc/pkmapp`.
 
-The palette should provide a unified interface for launching applications, switching windows and browser tabs, executing commands and navigating information.
+The palette should provide a unified interface for switching among open windows, workspaces and browser tabs, restoring clipboard items and navigating information.
 
 ## Design principles
 
@@ -54,7 +54,7 @@ Adapt pkmapp's `CommandBundle` abstraction.
 
 A bundle defines a searchable collection of commands. Executing a command can either perform a terminal action or return another bundle.
 
-This allows hierarchical workflows:
+Proposed workflows include:
 
 - Browse browser tabs.
   - Browse open tabs.
@@ -63,7 +63,7 @@ This allows hierarchical workflows:
 - Manage audio.
   - Select output device.
   - Select input device.
-- Launch applications.
+- Switch to an open window.
 - Execute system commands.
 
 Bundles may supply an initial search query, enabling context-sensitive navigation.
@@ -85,7 +85,6 @@ Examples:
 
 - Open a URL.
 - Search the web.
-- Execute a configured command.
 - Open a file by path.
 
 ### Previews
@@ -106,20 +105,22 @@ Chrome tab previews show the tab title, URL, and profile or device when availabl
 
 | Provider     | Functionality                                       |
 | ------------ | --------------------------------------------------- |
-| Applications | Launch installed desktop applications               |
 | Stile | Find and switch to windows and workspaces |
 | Chrome       | Find, activate, restore and open tabs via chromectl |
-| Commands     | Execute user-configured commands                    |
 | System       | Access common desktop actions                       |
 | Clipboard | Search and restore clipboard history via richclip |
 
 Chrome functionality must remain in the independent chromectl project.
 
+User-configured commands are deferred pending a decision on the command format and argument handling.
+
 ### Stile windows and workspaces
 
-Stile is a built-in provider. Load its windows and workspaces asynchronously. Both appear directly in global search as well as in their own scopes. Show the application and workspace on window results, and the monitor on workspace results when available. If Stile is unavailable, omit its results without blocking the other providers.
+Cue switches among open windows and workspaces through Stile. Launching applications from `.desktop` files and adding GIO for that purpose are outside Cue’s scope. Load Stile windows and workspaces asynchronously. Both appear directly in global search as well as in their own scopes. Show the application and workspace on window results, and the monitor on workspace results when available. If Stile is unavailable, omit its results without blocking the other providers.
 
 Enter on a window switches to its workspace and focuses the window, including across monitors. Enter on a workspace switches to that workspace. For either action, release Cue’s keyboard focus before asking Stile to switch, and do not restore focus to the old window afterward. Escape without running an action still restores the previous focus.
+
+With Stile v0.1.1, Cue reads the workspace list and requests the switch in separate calls. A workspace can disappear after any client-side recheck. Stile can then recreate it when handling the switch. An atomic switch to an existing workspace would prevent this race.
 
 Verify Stile window and workspace switching across two monitors by checking which window receives keyboard input after Cue closes.
 
@@ -189,7 +190,6 @@ Configurable properties:
 - Appearance and typography.
 - Dimensions and positioning.
 - Enabled providers.
-- Custom commands.
 - Keybindings.
 - Search behaviour.
 
@@ -201,6 +201,7 @@ Start Cue as a new process on each invocation. Draw the input and accept typing 
 
 ## Non-goals
 
+- Discovering or launching installed applications from desktop entries.
 - Becoming a window manager.
 - Implementing browser communication directly.
 - Requiring an Electron or web-based runtime.
@@ -220,7 +221,7 @@ The [manifesto](../manifesto.md) records Cue’s product principles. The [contri
 
 1. Prototype the focused native Wayland overlay, editable search and result scrolling. Verify focus handoff on two monitors and rendering at fractional scale. Measure shortcut-to-usable-input latency.
 2. Search, selection and nested command bundles.
-3. Application launcher and configurable commands.
+3. User-configured commands (deferred).
 4. Stile integration for window and workspace switching.
 5. Built-in chromectl and richclip integrations.
 6. Previews, usage-based ranking and visual refinement.

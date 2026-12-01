@@ -1,6 +1,6 @@
 # Cue
 
-Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads Stile windows, Stile workspaces, and Chrome tabs independently. Search all available results or select **Windows**, **Workspaces**, or **Chrome Tabs** to narrow the search.
+Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads open Stile windows, Stile workspaces, Chrome tabs, and recent clipboard labels independently. Search all available results or select **Windows**, **Workspaces**, **Chrome Tabs**, or **Clipboard History** to narrow the search.
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
@@ -9,6 +9,8 @@ Chrome support uses `chromectl tabs --json` once per invocation. Cue filters tha
 Cue accepts up to 32 MiB for the combined list of open tabs across all profiles. If the list exceeds that limit, Cue omits the tab results and shows “Chrome returned too much tab data to load.” You can still search other providers.
 
 **Known issue on River 0.5.2 with Stile v0.1.1.** When you select a Chrome tab on another output, the tab can become active while the previous window still receives your typing. Check which window has keyboard focus before typing.
+
+The clipboard provider reads up to 50 labels with `richclip list --json --limit 50`. Enter restores the selected item with `richclip restore ID`. Cue closes after a successful restore. Paste normally in the destination application. If restore fails, Cue keeps the query and selection and shows an error. Escape stops Cue from waiting. Richclip can still apply a restore it already accepted. Cue never retries the restore automatically. Clipboard labels stay in memory for the invocation.
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)

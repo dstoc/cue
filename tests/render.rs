@@ -307,6 +307,9 @@ fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
                     .map(|(dx, dy)| frame.pixel(x + dx, y + dy) != background)
                     .collect::<Vec<_>>()
             };
+            // A Cairo arc must not connect to the previous row's text cursor.
+            let gutter_y = 72 + 5 * 48;
+            assert!((9..120).all(|x| frame.pixel(x, gutter_y) == 0xff242620));
             let list = mask(22, 85 + i as u32 * 48, 0xff455740);
             let preview = mask(493, 91, 0xff20221d);
             assert!(list.contains(&true) && preview.contains(&true));

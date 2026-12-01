@@ -126,6 +126,7 @@ fn item_icon(ctx: &Context, item: &Item, x: f64, y: f64) -> Result<(), cairo::Er
         }
         Icon::Tab => {
             // The browser wheel reads at small sizes without color or a font.
+            ctx.new_sub_path();
             ctx.arc(9.0, 10.0, 8.0, 0.0, TAU);
             ctx.new_sub_path();
             ctx.arc(9.0, 10.0, 3.5, 0.0, TAU);
@@ -328,7 +329,9 @@ pub fn draw(
             ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
             ctx.set_font_size(14.0);
             color(ctx, MUTED);
-            let details = std::iter::once(&item.subtitle).chain(&item.metadata);
+            let details = std::iter::once(&item.subtitle)
+                .chain(&item.metadata)
+                .chain(&item.preview_details);
             for (line, detail) in details.filter(|s| !s.is_empty()).enumerate() {
                 let baseline = 177.0 + 23.0 * line as f64;
                 if baseline > h - 8.0 {

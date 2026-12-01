@@ -129,7 +129,7 @@ For a Chrome tab, pass its exact reference to chromectl. Chrome activates the ta
 
 ### Clipboard history
 
-The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Show short text previews or available labels for images and other non-text items.
+The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Do not fetch clipboard data or thumbnails to generate these details.
 
 Pressing Enter on an item runs `richclip restore <id>`. Close the palette after a successful restore. The item becomes the current clipboard; the user pastes it normally. Do not synthesize a paste, duplicate the history, or write clipboard contents to palette logs or disk. If richclip is missing, the restore daemon is unavailable, or the item no longer exists, report an error in the palette without affecting other providers.
 

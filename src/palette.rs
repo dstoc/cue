@@ -33,6 +33,8 @@ pub struct Item {
     pub scope: String,
     pub subtitle: String,
     pub metadata: Vec<String>,
+    /// Extra preview lines that do not affect labels or search ranking.
+    pub preview_details: Vec<String>,
     pub primary: Action,
     pub alternatives: Vec<(String, Action)>,
 }
@@ -51,6 +53,7 @@ impl Item {
             scope: scope.into(),
             subtitle: String::new(),
             metadata: Vec::new(),
+            preview_details: Vec::new(),
             primary,
             alternatives: Vec::new(),
         }

@@ -144,6 +144,12 @@ On entry to **Recently Closed**, run `chromectl recent --json` once and filter i
 
 Enter on a selected entry releases Cue's exclusive focus and runs `chromectl restore SESSION_REF` once. Use the session reference from that row and verify Chrome restored the selected kind (tab or window). A timeout can leave the outcome unknown. Restore returns no window identifier or keyboard-focus receipt. [Producer contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md#list-and-restore-recently-closed-entries)
 
+### Synced Chrome tabs
+
+Global search exposes the **Synced Tabs** shortcut. Entering the scope runs `chromectl synced-tabs --json` once. Keep the results in memory until the user leaves the scope. Filter by title, URL, device name or local Chrome profile. List tabs by the remote window’s last modification time, newest first. **Chrome on _device_** narrows the same snapshot by issuing profile and device name. Chrome can give two devices the same name. Those devices share a group when they belong to the same profile.
+
+Each profile has its own synced-access setting. Keep rows from participating profiles when another profile reports an error. Distinguish access off, an available empty list and a failed request. If the combined snapshot exceeds 32 MiB, report the size limit. Before opening a selected tab, release exclusive focus and run `chromectl open-synced SYNCED_TAB_REF --json` once. The reference identifies the remote selection and its issuing local profile. Chrome confirms local creation with `opened: true`. A timeout leaves the result unknown. [Producer contract](https://github.com/dstoc/chromectl/blob/60c82e6daf439bd186ecdbf74cd579207b27812c/docs/cli-v1.md#list-and-open-synced-tabs-locally)
+
 ### Clipboard history
 
 The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Build these details from the list response.

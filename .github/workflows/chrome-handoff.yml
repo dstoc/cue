@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: dstoc/chromectl
-          ref: 8a74690a0b5a6b81f44373316697c738e9115f62
+          ref: 60c82e6daf439bd186ecdbf74cd579207b27812c
           path: producer
           persist-credentials: false
       - id: browser
@@ -67,7 +67,7 @@ jobs:
           exit "$failed"
       - name: Install private X display input and consent controls
         run: sudo apt-get update -qq && sudo apt-get install -y xdotool xclip python3-pyatspi at-spi2-core
-      - name: Restore an exact closed tab and window from Cue
+      - name: Restore closed entries and verify synced-tab consent from Cue
         env:
           BROWSER: ${{ steps.browser.outputs.chrome-path }}
         run: |

@@ -455,6 +455,7 @@ fn on_demand_scope_loads_on_entry_and_hides_private_rows_after_escape() {
     palette.add_on_demand_scope(
         "recent",
         "Recently Closed",
+        "",
         Icon::Tab,
         "No recently closed tabs or windows",
     );
@@ -514,7 +515,7 @@ fn rapid_reentry_ignores_late_responses_and_distinguishes_empty_from_denied() {
     const EMPTY: &str = "No recently closed tabs or windows";
     const DENIED: &str = "Permission denied";
     let mut palette = Palette::empty();
-    palette.add_on_demand_scope("recent", "Recently Closed", Icon::Tab, EMPTY);
+    palette.add_on_demand_scope("recent", "Recently Closed", "", Icon::Tab, EMPTY);
     assert!(palette.selected_item().is_none());
     palette.insert("recent");
     let Effect::LoadScope(first) = palette.activate(false) else {
@@ -550,4 +551,54 @@ fn rapid_reentry_ignores_late_responses_and_distinguishes_empty_from_denied() {
     assert_eq!(palette.empty_message(), Some(EMPTY));
     palette.insert("partial query");
     assert_eq!(palette.empty_message(), Some("No matches"));
+}
+
+#[test]
+fn same_named_device_scopes_select_their_own_tab_without_reloading() {
+    use cue::adapters::synced;
+
+    let mut palette = Palette::empty();
+    palette.set_capacity(8);
+    palette.add_on_demand_scope(
+        "synced",
+        synced::SCOPE,
+        "Tabs on other devices",
+        Icon::Tab,
+        "No synced tabs available",
+    );
+    palette.insert("other devices");
+    assert_eq!(palette.selected_title(), Some("Synced Tabs"));
+    let Effect::LoadScope(ticket) = palette.activate(false) else {
+        panic!("scope must load on entry")
+    };
+    assert_eq!(ticket.provider(), "synced");
+    let list = synced::list(
+        Some(0),
+        include_bytes!("fixtures/chromectl-v1/synced-tabs.json"),
+    )
+    .unwrap();
+    palette.finish_snapshot(ticket, Ok(list.items));
+    assert_eq!(palette.selected_title(), Some("Notebook"));
+    palette.insert("Chrome on Phone");
+    assert_eq!(palette.visible_items().count(), 2);
+    for suffix in ["/alpha", "/beta"] {
+        assert_eq!(palette.activate(false), Effect::Stay);
+        assert_eq!(palette.scope_label(), Some("Chrome on Phone"));
+        assert_eq!(palette.visible_items().count(), 1);
+        let item = palette.selected_item().unwrap();
+        assert!(item.subtitle.ends_with(suffix));
+        let action = run("synced", &item.id, "open-synced");
+        assert_eq!(palette.activate(false), action);
+        assert_eq!(palette.backspace(), Some(Effect::Stay));
+        assert_eq!(palette.query(), "Chrome on Phone");
+        palette.move_selection(1);
+    }
+    assert_eq!(palette.back(), Effect::CloseScope);
+    assert_eq!(palette.query(), "other devices");
+    palette.move_home();
+    while !palette.query().is_empty() {
+        palette.delete()
+    }
+    palette.insert("Notebook");
+    assert!(palette.selected_item().is_none());
 }

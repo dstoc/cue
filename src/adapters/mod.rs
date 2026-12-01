@@ -1,6 +1,7 @@
 pub mod chrome;
 pub mod recent;
 pub mod richclip;
+pub mod synced;
 
 /// Only fixed error categories cross from the child process into Cue.
 /// Child output can contain tab titles, URLs, and clipboard contents.

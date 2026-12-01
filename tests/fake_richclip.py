@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record synthetic list and restore commands. Never access the clipboard."""
+"""Trace Cue's Richclip requests in a disposable test environment."""
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,28 @@ listing, restore = (runtime / "richclip-replies").read_text().split()
 args = sys.argv[1:]
 with (runtime / "richclip-calls").open("a") as log:
     print(json.dumps(args), file=log)
+
+if listing == "thumbnails":
+    producer = os.environ.get("CUE_TEST_RICHCLIP_BINARY")
+    if args == ["list", "--json", "--limit", "50"]:
+        if not producer:
+            sys.stdout.buffer.write((runtime / "thumbnail-entries.json").read_bytes())
+            sys.exit(0)
+    elif len(args) == 2 and args[0] == "thumbnail":
+        gate = runtime / "thumbnail-hold"
+        if gate.exists():
+            started = time.monotonic()
+            (runtime / "thumbnail-pid").write_text(f"{os.getpid()} {started}")
+            while gate.exists():
+                if time.monotonic() - started >= 5:
+                    sys.exit(1)
+                time.sleep(0.01)
+        if not producer:
+            print(Path(os.environ["RICHCLIP_CACHE_DIR"]) / "thumbs" / (args[1] + ".png"))
+            sys.exit(0)
+    else:
+        sys.exit(1)
+    os.execv(producer, [producer, *args])
 
 if args == ["list", "--json", "--limit", "50"]:
     mode = listing

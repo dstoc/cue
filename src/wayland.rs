@@ -81,6 +81,7 @@ pub fn run() -> Result<Effect> {
         opened,
         palette,
         size: None,
+        thumbnail: Thumbnail::default(),
         dirty: true,
         awaiting_frame: false,
         exit: None,
@@ -105,6 +106,7 @@ pub fn run() -> Result<Effect> {
         if let Some(effect) = overlay.exit.take() {
             break effect;
         }
+        overlay.update_thumbnail();
         if overlay.dirty
             && !overlay.awaiting_frame
             && let Some((width, height)) = overlay.size
@@ -126,6 +128,14 @@ fn request_available_size(layer: &LayerSurface) {
     layer.commit();
 }
 
+#[derive(Default)]
+struct Thumbnail {
+    selected: Option<String>,
+    image: Option<ImageSurface>,
+    pending: bool,
+    worker: Option<crate::providers::ThumbnailJob>,
+}
+
 struct Overlay {
     registry: RegistryState,
     outputs: OutputState,
@@ -137,6 +147,7 @@ struct Overlay {
     scale: Scale,
     layer: LayerSurface,
     palette: Palette,
+    thumbnail: Thumbnail,
     size: Option<(u32, u32)>,
     dirty: bool,
     awaiting_frame: bool,
@@ -249,6 +260,52 @@ impl Overlay {
         }
     }
 
+    fn update_thumbnail(&mut self) {
+        let target = self
+            .size
+            .filter(|&(w, h)| render::has_thumbnail_space(w, h))
+            .and_then(|_| self.palette.selected_result())
+            .filter(|(source, _)| *source == CLIPBOARD)
+            .and_then(|(_, item)| richclip::thumbnail::target(item));
+        if self.thumbnail.selected.as_deref() != target {
+            self.thumbnail.selected = target.map(str::to_owned);
+            self.thumbnail.image = None;
+            self.thumbnail.pending = target.is_some();
+            self.dirty = true;
+            if let Some(job) = &self.thumbnail.worker {
+                // Reap off the input path. The latest selection starts after this worker closes.
+                job.cancel();
+            }
+        }
+        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
+            return;
+        }
+        self.thumbnail.pending = false;
+        let Some(id) = self.thumbnail.selected.clone() else {
+            return;
+        };
+        let (job, reply) = crate::providers::ThumbnailJob::start(id.clone());
+        if self
+            .handle
+            .insert_source(reply, move |event, _, overlay| match event {
+                channel::Event::Msg(image) => {
+                    if !overlay.thumbnail.pending
+                        && overlay.thumbnail.selected.as_ref() == Some(&id)
+                    {
+                        overlay.thumbnail.image = image.map(|image| image.into_inner());
+                        overlay.dirty = true;
+                    }
+                }
+                channel::Event::Closed => {
+                    overlay.thumbnail.worker.take();
+                }
+            })
+            .is_ok()
+        {
+            self.thumbnail.worker = Some(job);
+        }
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
         let surface = self.layer.wl_surface();
         let (px_width, px_height) = self.scale.configure(surface, width, height)?;
@@ -258,12 +315,13 @@ impl Overlay {
             f64::from(px_width) / f64::from(width),
             f64::from(px_height) / f64::from(height),
         );
-        render::draw(
+        render::draw_with_thumbnail(
             &context,
             &self.palette,
             width,
             height,
             self.opened.elapsed(),
+            self.thumbnail.image.as_ref(),
         )?;
         drop(context);
         let (buffer, canvas) = self.pool.create_buffer(

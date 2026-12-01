@@ -257,6 +257,59 @@ impl Drop for Jobs {
     }
 }
 
+/// A selected image has two phases. Dismissal waits for the CLI to be reaped,
+/// but a read from the user's cache filesystem must never hold up a handoff.
+pub struct ThumbnailJob {
+    cancel: Arc<AtomicBool>,
+    producer_done: std::sync::mpsc::Receiver<()>,
+}
+
+impl ThumbnailJob {
+    pub fn start(id: String) -> (Self, Channel<Option<cairo::ImageSurfaceDataOwned>>) {
+        let (finished, producer_done) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = channel::channel();
+        let job = Self {
+            cancel: Arc::default(),
+            producer_done,
+        };
+        let cancel = job.cancel.clone();
+        let _ = thread::Builder::new()
+            .name("cue-thumbnail".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let output = richclip_command(&["thumbnail", &id], 4096, &cancel);
+                drop(finished);
+                let current =
+                    || !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline;
+                let image = output
+                    .ok()
+                    .filter(|out| out.status.success() && current())
+                    .and_then(|out| {
+                        richclip::thumbnail::read(
+                            &richclip::thumbnail::cache_root()?,
+                            &id,
+                            &out.stdout,
+                        )
+                    })
+                    .filter(|_| current());
+                let _ = tx.send(image);
+            });
+        (job, rx)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ThumbnailJob {
+    fn drop(&mut self) {
+        self.cancel();
+        // Sender closure also covers thread spawn failure and an early return.
+        let _ = self.producer_done.recv();
+    }
+}
+
 pub fn activate(
     provider: &str,
     id: &str,

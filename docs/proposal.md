@@ -6,7 +6,7 @@
 
 Cue is a system-wide, keyboard-first command palette for Linux/Wayland. Its design borrows the visual style and interaction mechanics of `dstoc/pkmapp`.
 
-The palette should provide a unified interface for launching applications, switching windows and browser tabs, executing commands and navigating information.
+The palette should provide a unified interface for switching among open windows, workspaces and browser tabs, restoring clipboard items and navigating information.
 
 ## Design principles
 
@@ -63,7 +63,7 @@ This allows hierarchical workflows:
 - Manage audio.
   - Select output device.
   - Select input device.
-- Launch applications.
+- Switch to an open window.
 - Execute system commands.
 
 Bundles may supply an initial search query, enabling context-sensitive navigation.
@@ -106,14 +106,14 @@ Chrome tab previews show the tab title, URL, and profile or device when availabl
 
 | Provider     | Functionality                                       |
 | ------------ | --------------------------------------------------- |
-| Applications | Launch installed desktop applications               |
 | Stile | Find and switch to windows and workspaces |
 | Chrome       | Find, activate, restore and open tabs via chromectl |
-| Commands     | Execute user-configured commands                    |
 | System       | Access common desktop actions                       |
 | Clipboard | Search and restore clipboard history via richclip |
 
 Chrome functionality must remain in the independent chromectl project.
+
+User-configured commands are deferred pending a decision on the command format and argument handling.
 
 ### Stile windows and workspaces
 
@@ -201,6 +201,7 @@ Start Cue as a new process on each invocation. Draw the input and accept typing 
 
 ## Non-goals
 
+- Discovering or launching installed applications from desktop entries.
 - Becoming a window manager.
 - Implementing browser communication directly.
 - Requiring an Electron or web-based runtime.
@@ -220,7 +221,7 @@ The [manifesto](../manifesto.md) records Cue’s product principles. The [contri
 
 1. Prototype the focused native Wayland overlay, editable search and result scrolling. Verify focus handoff on two monitors and rendering at fractional scale. Measure shortcut-to-usable-input latency.
 2. Search, selection and nested command bundles.
-3. Application launcher and configurable commands.
+3. User-configured commands (deferred).
 4. Stile integration for window and workspace switching.
 5. Built-in chromectl and richclip integrations.
 6. Previews, usage-based ranking and visual refinement.

@@ -1,6 +1,6 @@
 # Cue
 
-Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads Stile windows, Stile workspaces, Chrome tabs, and recent clipboard labels independently. Search all available results or select **Windows**, **Workspaces**, **Chrome Tabs**, or **Clipboard History** to narrow the search.
+Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads open Stile windows, Stile workspaces, Chrome tabs, and recent clipboard labels independently. Search all available results or select **Windows**, **Workspaces**, **Chrome Tabs**, or **Clipboard History** to narrow the search.
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 

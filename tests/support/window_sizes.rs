@@ -57,3 +57,29 @@ fn requires_one_comparable_set_and_rejects_equal_or_nearby_competitors() {
     smaller_outer.insert("source".into(), (560, 321));
     assert_eq!(choose(&smaller_outer, &native), None);
 }
+
+#[test]
+fn only_one_assignment_fits_two_reported_window_sizes() {
+    // Test the arithmetic separately from the live eligibility checks. These two size pairs
+    // were reported on Wayland. No window identifiers or focused pair came with the sample.
+    let chrome: chrome::WindowDimensions = [
+        ("first".to_owned(), (1804, 1382)),
+        ("second".to_owned(), (1385, 1044)),
+    ]
+    .into();
+    let stile: WindowSizes = [
+        ("A".to_owned(), (1353, 1002)),
+        ("B".to_owned(), (1772, 1340)),
+    ]
+    .into();
+    // Try both possible counterparts for the first browser window. Only one translation
+    // explains both windows, so it also determines the counterpart of the second window.
+    let assignments: Vec<_> = stile
+        .keys()
+        .filter_map(|first| {
+            let second = window_by_size(&chrome, "first", &stile, first, "second")?;
+            Some((first.as_str(), second))
+        })
+        .collect();
+    assert_eq!(assignments, [("B", "A")]);
+}

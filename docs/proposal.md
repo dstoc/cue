@@ -129,6 +129,12 @@ Verify Stile window and workspace switching across two monitors by checking whic
 
 For a Chrome tab, pass its exact reference to chromectl. Chrome activates the tab and requests focus for the window that contains it. Treat window focus as best effort. On River 0.5.2 with Stile v0.1.1, the previously focused window can still receive keys even after Chrome acknowledges the request. Verify tab activation and the window request separately, and record which page receives keyboard input on the two-output fixture.
 
+Cue can learn one window per invocation before its overlay takes keyboard focus. It checks that Stile reports an ordinary, visible Chrome toplevel on an unlocked desktop and that Chrome reports one focused normal window. Two Chrome readings must agree on every connection, opaque window identity and focus epoch. Two surrounding Stile readings must agree on the manager instance, revision, focused window ID and application ID. The whole startup observation has a 150 ms budget.
+
+If the user selects a Chrome tab while Cue holds the keyboard, a read-only check verifies that the observed Chrome window lost focus and kept its identity. After releasing the overlay, Cue activates the exact tab once. If the receipt identifies the observed window, Cue rechecks the live Chrome windows and the Stile window on its original IPC connection. It can then request focus for that exact Stile ID without warping the pointer. Chrome activation and both focus requests have distinct outcomes. Only the destination's keyboard events establish where input went.
+
+This is a best-effort association from ordinary focus. The two systems have separate event streams. Changed, incomplete or ambiguous readings suppress the extra Stile action. A pair expires after 15 seconds or when Cue exits. `CUE_CHROME_PAIRING=0` disables the observations and the Stile handoff. [chromectl window contract](https://github.com/dstoc/chromectl/blob/8a74690a0b5a6b81f44373316697c738e9115f62/docs/cli-v1.md#observe-normal-browser-windows)
+
 ### Clipboard history
 
 The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Do not fetch clipboard data or thumbnails to generate these details.

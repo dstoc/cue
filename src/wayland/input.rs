@@ -18,6 +18,7 @@ use wayland_client::{
 #[derive(Default)]
 pub(super) struct SeatInput {
     keyboard: Option<WlKeyboard>,
+    owns_keyboard: bool,
     modifiers: Modifiers,
     backspace_popped: bool,
     pointer: Option<WlPointer>,
@@ -68,6 +69,7 @@ impl SeatHandler for Overlay {
             match capability {
                 Capability::Keyboard => {
                     input.modifiers = Modifiers::default();
+                    input.owns_keyboard = false;
                     if let Some(kb) = input.keyboard.take()
                         && kb.version() >= 3
                     {
@@ -92,6 +94,19 @@ impl SeatHandler for Overlay {
 }
 
 impl Overlay {
+    fn keyboard_input(&mut self, kb: &WlKeyboard) -> Option<&mut SeatInput> {
+        self.input
+            .get_mut(kb.data::<KeyboardData<Self, ()>>()?.seat())
+    }
+
+    pub(super) fn owns_keyboard(&self) -> bool {
+        self.input
+            .values()
+            .filter(|seat| seat.owns_keyboard)
+            .count()
+            == 1
+    }
+
     fn key(&mut self, kb: &WlKeyboard, event: KeyEvent, repeated: bool) {
         if self.exit.is_some()
             || repeated
@@ -157,21 +172,30 @@ impl KeyboardHandler for Overlay {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: &WlSurface,
+        kb: &WlKeyboard,
+        surface: &WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        let on_layer = surface == self.layer.wl_surface();
+        if let Some(input) = self.keyboard_input(kb) {
+            input.owns_keyboard = on_layer;
+        }
     }
     fn leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: &WlSurface,
+        kb: &WlKeyboard,
+        surface: &WlSurface,
         _: u32,
     ) {
+        if surface == self.layer.wl_surface()
+            && let Some(input) = self.keyboard_input(kb)
+        {
+            input.owns_keyboard = false;
+        }
     }
     fn press_key(
         &mut self,

@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use crate::pairing::Candidate;
 use calloop::channel::{self, Channel};
 use cue::{
     adapters::{Error, chrome, richclip},
@@ -163,7 +164,12 @@ impl Source {
         self.failed(Error::Unavailable)
     }
 
-    fn activate(self, id: &str, action: &str) -> Result<Option<&'static str>, &'static str> {
+    fn activate(
+        self,
+        id: &str,
+        action: &str,
+        candidate: Option<Candidate>,
+    ) -> Result<Option<&'static str>, &'static str> {
         let cancelled = AtomicBool::new(false);
         match self {
             Self::Stile(source) => source
@@ -175,6 +181,18 @@ impl Source {
                 }),
             Self::Chrome => {
                 let args = chrome::focus_args(id).map_err(chrome::focus_error)?;
+                if let Some(mut pair) = candidate {
+                    let out = chromectl(
+                        &[args[0], args[1], "--window-receipt", "--json"],
+                        64 * 1024,
+                        &cancelled,
+                    )
+                    .map_err(chrome::focus_error)?;
+                    let receipt = chrome::focus_with_receipt(out.status.code(), &out.stdout)
+                        .map_err(chrome::focus_error)?;
+                    pair.handoff(receipt.activated_window_ref.as_deref());
+                    return Ok(receipt.outcome.notice());
+                }
                 let out = chromectl(&args, 64 * 1024, &cancelled).map_err(chrome::focus_error)?;
                 chrome::focus(out.status.code(), &out.stdout)
                     .map(|outcome| outcome.notice())
@@ -237,6 +255,7 @@ pub fn activate(
     provider: &str,
     id: &str,
     action: &str,
+    candidate: Option<Candidate>,
 ) -> Result<Option<&'static str>, &'static str> {
     Source::ALL
         .into_iter()
@@ -247,5 +266,5 @@ pub fn activate(
                         && matches!(source, Source::Stile(stile::Source::Windows))))
         })
         .ok_or("unknown action")?
-        .activate(id, action)
+        .activate(id, action, candidate)
 }

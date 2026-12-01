@@ -4,6 +4,9 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{cmp::Reverse, collections::HashSet, num::NonZeroU32};
 
+mod windows;
+pub use windows::{FocusedWindow, WINDOWS_ARGS, focused_window};
+
 pub const LIST_ARGS: [&str; 2] = ["tabs", "--json"];
 const SCOPE: &str = "Chrome Tabs";
 
@@ -84,6 +87,8 @@ struct Activation {
     tab_activated: bool,
     window_focus_requested: bool,
     warnings: Vec<ProfileWarning>,
+    #[serde(default)]
+    activated_window_ref: Value,
 }
 
 #[derive(Deserialize)]
@@ -197,15 +202,34 @@ pub fn focus_error(error: Error) -> &'static str {
 }
 
 pub fn focus(status: Option<i32>, bytes: &[u8]) -> Result<Focus, Error> {
+    Ok(focus_with_receipt(status, bytes)?.outcome)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FocusReceipt {
+    pub outcome: Focus,
+    pub activated_window_ref: Option<String>,
+}
+
+pub fn focus_with_receipt(status: Option<i32>, bytes: &[u8]) -> Result<FocusReceipt, Error> {
     let reply: Activation = result(status, bytes)?;
     if !reply.tab_activated {
         return Err(Error::InvalidResponse);
     }
-    match (reply.window_focus_requested, reply.warnings.as_slice()) {
-        (true, []) => Ok(Focus::WindowRequested),
+    let outcome = match (reply.window_focus_requested, reply.warnings.as_slice()) {
+        (true, []) => Focus::WindowRequested,
         (false, [w]) if w.code == WarningCode::WindowFocusFailed && !w.profile_id.is_empty() => {
-            Ok(Focus::TabActivatedOnly)
+            Focus::TabActivatedOnly
         }
-        _ => Err(Error::InvalidResponse),
-    }
+        _ => return Err(Error::InvalidResponse),
+    };
+    // The activation already happened, even if Chrome could not identify its window.
+    let activated_window_ref = match reply.activated_window_ref {
+        Value::String(reference) if windows::valid_identity(&reference) => Some(reference),
+        _ => None,
+    };
+    Ok(FocusReceipt {
+        outcome,
+        activated_window_ref,
+    })
 }

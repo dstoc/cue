@@ -1,0 +1,198 @@
+use cue::adapters::{Error, chrome};
+use serde_json::{Value, json};
+
+// These four specimens are copied from dstoc/chromectl at 8a74690a0b5a6b81f44373316697c738e9115f62.
+const WINDOWS: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/windows.json");
+const PARTIAL: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/windows-partial.json");
+const RECEIPT: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt.json");
+const UNKNOWN: &[u8] =
+    include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt-unknown.json");
+
+fn observed(data: &Value) -> Option<chrome::FocusedWindow> {
+    chrome::focused_window(Some(0), &serde_json::to_vec(data).unwrap())
+}
+
+fn changed(path: &str, replacement: Value) -> Value {
+    let mut data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    *data.pointer_mut(path).unwrap() = replacement;
+    data
+}
+
+#[test]
+fn complete_observations_compare_all_connections_and_ignore_wire_order() {
+    assert_eq!(chrome::WINDOWS_ARGS, ["windows", "--json"]);
+    let data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    let baseline = observed(&data).unwrap();
+    assert_eq!(baseline.profile_id, data["profiles"][1]["profile_id"]);
+    assert_eq!(
+        baseline.window_ref,
+        data["profiles"][1]["windows"][0]["window_ref"]
+    );
+    let mut reordered = data.clone();
+    reordered["profiles"][1]["windows"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    reordered["profiles"].as_array_mut().unwrap().reverse();
+    assert_eq!(Some(&baseline), observed(&reordered).as_ref());
+
+    // Each replacement leaves the focused window in place and its focused flag true.
+    for modified in [
+        changed("/profiles/0/focus_epoch", json!("another interval")),
+        changed(
+            "/profiles/1/focus_epoch",
+            json!("focus returned after A-B-A"),
+        ),
+        changed("/profiles/0/windows/0/window_ref", json!("reopened")),
+        changed("/profiles/1/windows/1/window_id", json!(12)),
+        changed("/profiles/0/profile_id", json!("reconnected")),
+        changed("/profiles/0/windows", json!([])),
+        changed("/profiles", json!([data["profiles"][1]])),
+    ] {
+        let next = observed(&modified).unwrap();
+        assert_eq!(
+            (&baseline.profile_id, &baseline.window_ref),
+            (&next.profile_id, &next.window_ref)
+        );
+        assert_ne!(baseline, next);
+    }
+}
+
+#[test]
+fn only_one_focused_normal_window_in_a_complete_valid_read_can_be_a_candidate() {
+    let data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    assert!(chrome::focused_window(Some(0), PARTIAL).is_none());
+    for status in [None, Some(1), Some(2)] {
+        assert!(chrome::focused_window(status, WINDOWS).is_none());
+    }
+    for invalid in [
+        changed("/profiles/1/windows/0/focused", json!(false)),
+        changed("/profiles/0/windows/0/focused", json!(true)),
+        changed("/profiles/1/windows/1/focused", json!(true)),
+        changed(
+            "/profiles/0/profile_id",
+            data["profiles"][1]["profile_id"].clone(),
+        ),
+        changed("/profiles/0/profile_id", json!("")),
+        changed("/profiles/0/focus_epoch", json!(null)),
+        changed("/profiles/1/focus_epoch", json!("\n")),
+        changed("/profiles/1/windows/1/window_id", json!(7)),
+        changed("/profiles/0/windows/0/window_id", json!(-1)),
+        changed("/profiles/0/windows/0/window_id", json!(2147483648_u64)),
+        changed(
+            "/profiles/0/windows/0/window_ref",
+            data["profiles"][1]["windows"][0]["window_ref"].clone(),
+        ),
+        changed("/profiles/1/windows/0/window_ref", json!("bad\0reference")),
+        changed("/profiles/0/windows/0/focused", json!(1)),
+        changed("/schema_version", json!(2)),
+    ] {
+        assert!(observed(&invalid).is_none());
+    }
+    let mut mixed = data;
+    mixed["error"] = json!({"code": "timeout", "message": "synthetic"});
+    assert!(observed(&mixed).is_none());
+}
+
+#[test]
+fn blur_requires_the_original_profile_to_change_epoch_and_all_windows_to_lose_focus() {
+    let original = chrome::focused_window(Some(0), WINDOWS).unwrap();
+    let mut data = changed("/profiles/1/windows/0/focused", json!(false));
+    let check = |value: &Value| original.lost_focus(Some(0), &serde_json::to_vec(value).unwrap());
+    assert!(!check(&data));
+    data["profiles"][0]["focus_epoch"] = json!("background change");
+    assert!(!check(&data));
+    data["profiles"][1]["focus_epoch"] = json!("ordinary window lost focus");
+    assert!(check(&data));
+
+    data["profiles"][0]["windows"][0]["focused"] = json!(true);
+    assert!(!check(&data));
+    data["profiles"][0]["windows"][0]["focused"] = json!(false);
+    data["profiles"][1]["windows"][0]["window_ref"] = json!("reopened");
+    assert!(!check(&data));
+}
+
+#[test]
+fn post_activation_read_allows_focus_to_move_but_requires_every_window_lifetime() {
+    let original = chrome::focused_window(Some(0), WINDOWS).unwrap();
+    let mut data = changed("/profiles/1/windows/0/focused", json!(false));
+    let check = |value: &Value| original.still_live(Some(0), &serde_json::to_vec(value).unwrap());
+    assert!(check(&data));
+    data["profiles"][0]["windows"][0]["focused"] = json!(true);
+    data["profiles"][0]["focus_epoch"] = json!("action time");
+    assert!(check(&data));
+    data["profiles"][1]["windows"][0]["focused"] = json!(true);
+    assert!(!check(&data));
+    assert!(!original.still_live(Some(0), PARTIAL));
+    assert!(!original.still_live(Some(1), WINDOWS));
+    for modified in [
+        changed("/profiles/1/profile_id", json!("new connection")),
+        changed("/profiles/1/windows", json!([])),
+        changed("/profiles/0/windows/0/window_ref", json!("new lifetime")),
+        changed("/profiles/1/windows/1/window_id", json!(7)),
+    ] {
+        assert!(!check(&modified));
+    }
+    let mut added_empty: Value = serde_json::from_slice(WINDOWS).unwrap();
+    added_empty["profiles"].as_array_mut().unwrap().push(json!({
+        "profile_id": "new empty profile", "focus_epoch": "initial", "windows": []
+    }));
+    assert!(!check(&added_empty));
+}
+
+#[test]
+fn receipt_keeps_the_exact_opaque_reference_and_the_original_focus_outcome() {
+    let reply = chrome::focus_with_receipt(Some(0), RECEIPT).unwrap();
+    assert_eq!(reply.outcome, chrome::Focus::WindowRequested);
+    let data: Value = serde_json::from_slice(WINDOWS).unwrap();
+    assert_eq!(
+        reply.activated_window_ref.unwrap(),
+        data["profiles"][1]["windows"][1]["window_ref"]
+    );
+    let mut partial: Value =
+        serde_json::from_slice(include_bytes!("fixtures/chromectl-v1/focus-partial.json")).unwrap();
+    partial["activated_window_ref"] = json!("opaque reference . ; ");
+    let reply =
+        chrome::focus_with_receipt(Some(0), &serde_json::to_vec(&partial).unwrap()).unwrap();
+    assert_eq!(
+        reply.activated_window_ref.as_deref(),
+        Some("opaque reference . ; ")
+    );
+    assert_eq!(reply.outcome, chrome::Focus::TabActivatedOnly);
+    assert!(reply.outcome.notice().is_some());
+    partial["warnings"] = json!([]);
+    assert_eq!(
+        chrome::focus_with_receipt(Some(0), &serde_json::to_vec(&partial).unwrap()),
+        Err(Error::InvalidResponse)
+    );
+    assert_eq!(
+        chrome::focus_with_receipt(
+            Some(1),
+            include_bytes!("fixtures/chromectl-v1/stale_target.json")
+        ),
+        Err(Error::StaleTarget)
+    );
+}
+
+#[test]
+fn unusable_receipt_preserves_a_successful_activation() {
+    for bytes in [UNKNOWN, include_bytes!("fixtures/chromectl-v1/focus.json")] {
+        let reply = chrome::focus_with_receipt(Some(0), bytes).unwrap();
+        assert_eq!(reply.outcome, chrome::Focus::WindowRequested);
+        assert!(reply.activated_window_ref.is_none());
+    }
+    let mut data: Value = serde_json::from_slice(RECEIPT).unwrap();
+    for unusable in [
+        json!(""),
+        json!(" \t "),
+        json!("bad\0reference"),
+        json!(7),
+        json!({"ref":"invalid"}),
+    ] {
+        data["activated_window_ref"] = unusable;
+        let reply =
+            chrome::focus_with_receipt(Some(0), &serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(reply.outcome, chrome::Focus::WindowRequested);
+        assert!(reply.activated_window_ref.is_none());
+    }
+}

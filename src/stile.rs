@@ -1,4 +1,5 @@
 //! Window and workspace snapshots from the Stile v1 CLI.
+pub mod pairing;
 use crate::palette::{Action, Item, LoadError};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::num::NonZeroU32;

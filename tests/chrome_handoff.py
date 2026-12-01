@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
 from urllib.parse import quote
+
+from chrome_stile_trace import trace_stile
 
 
 def wait(label, probe, timeout=20):
@@ -53,7 +56,16 @@ def stop(process):
 def write_probe(path, binary, evidence):
     # Interpose only on Cue's real CLI invocation, forwarding the byte streams
     # and exit status. The registered native host still runs the original binary.
-    path.write_text(f"""#!/usr/bin/env python3
+    # The startup sampler has a short budget. Forward observation calls directly.
+    probe = path.with_name("record-chromectl.py")
+    path.write_text("#!/bin/sh\n"
+                    'if [ "$1" = windows ]; then\n'
+                    f"  sample=$(mktemp {shlex.quote(str(evidence / 'window.XXXXXX'))}) || exit 1\n"
+                    f'  {shlex.quote(str(binary))} "$@" > "$sample"; status=$?\n'
+                    f'  echo "$sample" >> {shlex.quote(str(evidence / "observations"))}\n'
+                    '  cat "$sample"; exit "$status"\nfi\n'
+                    f'exec python3 {shlex.quote(str(probe))} "$@"\n')
+    probe.write_text(f"""#!/usr/bin/env python3
 import json, pathlib, subprocess, sys
 args = sys.argv[1:]
 focus = len(args) > 1 and args[0] == "focus"
@@ -65,7 +77,7 @@ if focus:
 result = subprocess.run([{str(binary)!r}, *args], capture_output=True, timeout=5)
 if focus or args == ["tabs", "--json"]:
     payload = json.loads(result.stdout)
-    record = ({{"ref":args[1], "exclusive":exclusive,
+    record = ({{"args":args, "ref":args[1], "exclusive":exclusive,
                "response":payload,
                "exit":result.returncode}} if focus else {{"listed":result.returncode == 0}})
     dest = pathlib.Path({str(evidence)!r}) / ("focus" if focus else "list")
@@ -220,10 +232,18 @@ def test(args, root):
         marker = runtime / "display"
         start("river", "-no-xwayland", "-c", 'echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/display"')
         env["WAYLAND_DISPLAY"] = wait("River socket", lambda: marker.exists() and marker.read_text().strip())
+        # Only the F8-launched process uses the transparent relay. The fixture creates its
+        # window oracle separately; Cue gets no mapping from the oracle.
+        socket = runtime / "cue-stile.sock"
+        mutations = children.enter_context(trace_stile(
+            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus"))
         config = root / "stile.toml"
         exit_file = evidence / "cue-exit"
         launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
                   "cue-fixture", str(cue), str(exit_file)]
+        launch = ["env", f"STILE_SOCKET={socket}", *launch]
+        if args.case in ("known", "off"):
+            launch.insert(1, "CUE_CHROME_PAIRING=0")
         config.write_text('version = 1\n[mouse]\nfocus_follows_mouse = false\n[bindings.press]\n'
                           'F8 = { command = { op = "spawn", argv = ' + json.dumps(launch)
                           + ' }, warp = false }\n')
@@ -251,20 +271,99 @@ def test(args, root):
         assert initial_windows[source_window][1:] == (source_output["visible_workspace"], True)
         assert initial_windows[target_window][1:] == (target_output["visible_workspace"], True)
 
-        stile("--no-warp", "focus", "--window", source_window)
+        # In the positive and its controls, the target's inactive tab and the ordinarily
+        # focused sibling belong to the same window. Both Chrome processes use stock #9.
+        origin_is_target = args.case in ("learned", "off", "expired", "layer")
+        origin, witness = (target_window, sibling["title"]) if origin_is_target else (source_window, "Cobalt")
+        stile("--no-warp", "focus", "--window", origin)
         run("wtype", "p")
-        current = wait("source DOM received the setup key",
-                       lambda: (rows := tabs()) and rows["Cobalt"]["title"] == "Cobalt / p" and rows)
-        assert all(current[n]["title"] == n for n in names)
-        assert stile("get", "focused")["output"] == source_output["name"]
-        print("Two Ozone Wayland windows are on separate outputs. Two native hosts listed three pages. "
-              "The source DOM received the setup key. The target tab is inactive.", flush=True)
+        current = wait("only the ordinarily focused DOM received the setup key", lambda:
+                       (rows := tabs()) and rows[witness]["title"] == witness + " / p" and rows)
+        assert all(row["title"] == name for name, row in current.items() if name != witness)
+        print(f"Two disposable Wayland windows on different outputs, app_id={initial_windows[origin][0]}. "
+              f"Before Cue opened, the trusted setup key reached {witness} only.", flush=True)
 
+        def browser_observation():
+            data = json.loads(run(binary, "windows", "--json", desktop=False))
+            assert data["schema_version"] == 1 and not data["warnings"], data.get("warnings")
+            profiles = {p["profile_id"] for p in data["profiles"]}
+            assert profiles == {source["profile_id"], target["profile_id"]}
+            return {(p["profile_id"], w["window_id"]): w for p in data["profiles"] for w in p["windows"]}
+
+        target_identity = (target["profile_id"], target["window_id"])
+        source_identity = (source["profile_id"], source["window_id"])
+        ordinary = target_identity if origin_is_target else source_identity
+        def observes(claims):
+            observation = browser_observation()
+            if {key for key, window in observation.items() if window["focused"]} == claims:
+                return observation
+        fixture_view = wait("stock Chrome reports the ordinary focus", lambda: observes({ordinary}))
+        target_ref = fixture_view[target_identity]["window_ref"]
         if args.preflight:
             return
+        if args.case == "known":
+            # The older research control acquired these pairs before Cue opened. Keep them
+            # in fixture memory and run Cue with pairing disabled.
+            known = {}
+            for window, expected_id in ((target_window, target_identity), (source_window, source_identity)):
+                stile("--no-warp", "focus", "--window", window)
+                def paired():
+                    before = stile("get", "state")
+                    observed = observes({expected_id})
+                    after = stile("get", "state")
+                    if (observed and before["focused_window"] == after["focused_window"] == window
+                            and not before["exclusive_layer_focus"] and not after["exclusive_layer_focus"]):
+                        return observed[expected_id]["window_ref"]
+                known[wait("fixture's pre-overlay pair for the actual focused window", paired)] = window
+            assert known[target_ref] == target_window and len(known) == 2
+        if args.case == "layer":
+            helper = root / "chrome_layer_control.py"
+            shutil.copy2(Path(__file__).with_name(helper.name), helper)
+            ready, key_file = root / "layer-ready", root / "layer-key"
+            layer = start("python3", helper, target_output["name"], ready, key_file,
+                          error_log=root / "layer.log")
+            wait("on-demand layer took the keyboard", ready.is_file)
+            run("wtype", "q")
+            wait("on-demand layer received q", lambda: key_file.is_file() and key_file.read_text().strip() == "q")
+            state = stile("get", "state")
+            assert state["focused_window"] == target_window and not state["exclusive_layer_focus"], state
+            wait("stock Chrome returned no focused windows while the layer got q", lambda: observes(set()))
+            after_q = tabs()
+            assert all(after_q[n]["title"] == row["title"] for n, row in current.items())
+            print("An on-demand layer received q while Stile still named the ordinary Chrome window; "
+                  "stock Chrome reported zero focused windows.", flush=True)
+        launch_time = time.monotonic()
         run("wtype", "-k", "F8")
         wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+        print(f"F8 to observed exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
+              "(upper bound including input, IPC and polling).", flush=True)
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
+        observations = evidence / "observations"
+        def samples():
+            if not observations.exists():
+                return []
+            return [json.loads(Path(file).read_bytes()) for file in observations.read_text().splitlines()]
+        def view(sample):
+            assert not sample["warnings"], sample["warnings"]
+            return {p["profile_id"]: (p["focus_epoch"], {w["window_ref"]: w["focused"] for w in p["windows"]})
+                    for p in sample["profiles"]}
+
+        if args.case in ("learned", "expired"):
+            wait("two ordinary pre-overlay Chrome observations", lambda: len(samples()) >= 2, timeout=3)
+            first, second = (view(sample) for sample in samples()[:2])
+            assert first == second and first[target["profile_id"]][1][target_ref]
+        if args.case == "expired":
+            time.sleep(16)  # Cue's invocation-local observation expires after 15 seconds.
+        if args.case == "layer":
+            key_file.with_suffix(".stop").touch()
+            assert layer.wait(timeout=5) == 0
+        if origin_is_target:
+            # Cue keeps the exclusive keyboard; change the window that would receive keys on release.
+            stile("--no-warp", "focus", "--window", source_window)
+            def underlying_source():
+                state = stile("get", "state")
+                return state["exclusive_layer_focus"] and state["focused_window"] == source_window
+            wait("Cobalt became underlying focus while Cue kept the exclusive keyboard", underlying_source)
         run("wtype", "-d", "15", target["title"])
         prior = tabs()
         assert all(prior[name]["title"] == row["title"] for name, row in current.items())
@@ -277,9 +376,27 @@ def test(args, root):
               f"tab_activated={response.get('tab_activated')}, "
               f"window_focus_requested={response.get('window_focus_requested')}", flush=True)
         assert result["exit"] == 0, response
-        # The pinned worker sets true only after windows.update(tab.windowId, {focused: true})
-        # returns that same window ID for the tab it just activated.
-        assert response == json.loads((args.specimens / "focus.json").read_text()), response
+        expected = json.loads((args.specimens / "focus.json").read_text())
+        observed = response.copy()
+        confirmed = observed.pop("activated_window_ref", None)
+        assert observed == expected, response
+        observed_windows = samples()
+        summaries = []
+        for sample in observed_windows:
+            windows_in_view = [w for profile in sample["profiles"] for w in profile["windows"]]
+            summaries.append((sum(w["focused"] for w in windows_in_view), len(sample["warnings"])))
+        print(f"Stock Chrome observation (focused windows, warnings): {summaries}", flush=True)
+        if args.case == "learned":
+            assert result["args"] == ["focus", target["tab_ref"], "--window-receipt", "--json"], result
+            assert confirmed == target_ref, response
+            assert len(observed_windows) >= 3 and summaries[2] == (0, 0), summaries
+            blurred = view(observed_windows[2])
+            assert blurred[target["profile_id"]][0] != first[target["profile_id"]][0]
+        elif args.case in ("off", "known"):
+            assert result["args"] == ["focus", target["tab_ref"]], result
+            assert not observations.exists(), "opt-out observed Chrome windows"
+        elif args.case == "expired":
+            assert result["args"] == ["focus", target["tab_ref"]], "expired pair requested a receipt"
         status = wait("the F8-launched Cue process exited",
                       lambda: exit_file.is_file() and exit_file.read_text().strip())
         assert int(status) == 0, f"Cue exited {status} after the focus reply"
@@ -318,11 +435,24 @@ def test(args, root):
         received = send_and_observe("k" + secrets.token_hex(4), before)
         refs = (evidence / "focus-refs").read_text().splitlines()
         assert [json.loads(ref) for ref in refs] == [target["tab_ref"]], "Unexpected focus invocation"
-        if received == target["title"]:
+        if args.case == "learned":
+            assert mutations == [({"op": "focus_window", "window": target_window}, False, True)], mutations
+            assert received == target["title"], "Cue's learned handoff did not deliver the physical key"
+            print("Cue learned the initially focused Chrome window, validated the activation receipt, "
+                  "and sent one exact Stile focus after release. Only the selected target got the key.", flush=True)
             return
-        assert received == "Cobalt", f"Unexpected destination: {received}"
-        message = f"Keyboard remained on source Cobalt after Chrome activated {target['title']}."
+        assert not mutations, f"Unexpected Cue-issued Stile focus: {mutations}"
+        assert received == "Cobalt", f"Unexpected fallback recipient: {received}"
+        message = f"{args.case}: keyboard remained on Cobalt after Chrome activated {target['title']}."
         print(message, flush=True)
+        if args.case == "known":
+            # Recheck this reference before the fixture-only action, after the stock key receipt.
+            before = tabs()
+            live_ref = browser_observation()[target_identity]["window_ref"]
+            assert live_ref == target_ref
+            stile("--no-warp", "focus", "--window", known[live_ref])
+            assert send_and_observe("g" + secrets.token_hex(4), before) == target["title"]
+            print("Separate known-target control: Stile's exact window ID redirected the trusted key.", flush=True)
         if args.strict_key_delivery:
             # Diagnostic only. The fixture recorded the Stile ID when it created the window.
             try:
@@ -347,6 +477,8 @@ if __name__ == "__main__":
     parser.add_argument("--desktop-container",
                         help="Run River, Stile and Cue here. Bind --shared at the same path.")
     parser.add_argument("--shared", type=Path, default=None)
+    parser.add_argument("--case", choices=("mismatch", "known", "learned", "off", "expired", "layer"),
+                        default="mismatch")
     parser.add_argument("--strict-key-delivery", action="store_true",
                         help="Require the compositor to deliver keys to the newly activated tab.")
     parser.add_argument("--preflight", action="store_true",

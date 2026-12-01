@@ -324,10 +324,11 @@ impl Palette {
 
     /// A provider result, excluding entries in a secondary action menu.
     pub fn selected_result(&self) -> Option<(&'static str, &Item)> {
-        let &Row::Result(provider, index) = self.matches.get(self.frame.selected)? else {
+        let row = *self.matches.get(self.frame.selected)?;
+        let Row::Result(provider, _) = row else {
             return None;
         };
-        Some((provider, &self.sources[provider].items[index]))
+        Some((provider, self.row(row)))
     }
 
     pub fn selected_title(&self) -> Option<&str> {

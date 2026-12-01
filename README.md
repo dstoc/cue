@@ -6,6 +6,8 @@ Run `cargo run --locked` in a River session managed by Stile. The compositor own
 
 Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. On Enter, Cue releases the keyboard and passes the selected tab's opaque reference to `chromectl focus`. Chrome activates that tab and attempts to focus its containing window. The CLI reports tab activation and acknowledgement of the window request separately. [Supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md)
 
+Cue accepts up to 32 MiB for the combined list of open tabs across all profiles. If the list exceeds that limit, Cue omits the tab results and shows “Chrome returned too much tab data to load.” You can still search other providers.
+
 **Known issue on River 0.5.2 with Stile v0.1.1.** When you select a Chrome tab on another output, the tab can become active while the previous window still receives your typing. Check which window has keyboard focus before typing.
 
 - [Proposal and implementation milestones](docs/proposal.md)

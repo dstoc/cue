@@ -173,6 +173,13 @@ pub fn tabs(status: Option<i32>, bytes: &[u8]) -> Result<Tabs, Error> {
     })
 }
 
+pub fn load_error(error: Error) -> &'static str {
+    match error {
+        Error::TooLarge => "Chrome returned too much tab data to load.",
+        _ => error.message(),
+    }
+}
+
 pub fn focus_args(id: &str) -> Result<[&str; 2], Error> {
     let reference = id
         .strip_prefix("tab:")

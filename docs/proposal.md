@@ -41,7 +41,7 @@ Cue has no keyboard-hint footer. While any provider for the current search is st
 ### Navigation
 
 - Up/Down: change selected result.
-- Backspace: delete one character. If the field is empty, a new Backspace press leaves one filter and restores its parent query and selection. At the top level it does nothing.
+- Backspace: delete one character. When a filter or action menu has an empty field, a new Backspace press returns to its parent query and selection. Holding the key preserves that restored query. Backspace in an empty top-level field does nothing.
 - Enter: run the selected result’s primary action, or enter its scope if it is a shortcut.
 - Escape: go back from a nested scope or action menu; close Cue from the top level.
 - Ctrl+Enter: open a searchable palette of actions for the selected result without running its primary action. Enter runs the chosen action. Escape returns to the original query and selection. If the result has no secondary actions, do nothing.
@@ -141,7 +141,7 @@ The top-level search combines matches from all enabled providers in one ranked l
 - Match titles, descriptions, keywords and secondary metadata.
 - Prefer exact and prefix matches.
 - Consider usage frequency and recency.
-- Highlight the first ranked result on a fresh invocation, even if providers finish out of order. After the user edits the query or selects a row, preserve the selection by identity when providers update.
+- Highlight the first ranked match as the query changes and providers return results. Once the user navigates to a row or activates it, keep that item selected while it still matches.
 - Discard stale search responses.
 - Support provider-specific result limits.
 

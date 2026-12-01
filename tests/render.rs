@@ -273,6 +273,28 @@ fn compact_restore_error_replaces_the_background_notice_and_preserves_rows() {
 }
 
 #[test]
+fn clipboard_mime_types_appear_as_separate_lines_in_the_detail_pane() {
+    let mut p = Palette::empty();
+    let draw = |p: &mut Palette, details: &[&str], name: &str| {
+        let mut clip = Item::new("clip", "image/png", "Clipboard History", Action::Dismiss);
+        clip.icon = Icon::Clipboard;
+        clip.preview_details = details.iter().map(|format| format.to_string()).collect();
+        let ticket = p.start_snapshot("clipboard");
+        p.finish_snapshot(ticket, Ok(vec![clip]));
+        Frame::draw(p, 840, 464, 1.25, name)
+    };
+    let empty = draw(&mut p, &[], "clipboard-without-formats-125");
+    let multi = draw(&mut p, &["image/png", "image/tiff"], "clipboard-mime-125");
+    for top in [164, 187] {
+        let has_text = |frame: &Frame| {
+            (top..top + 14).any(|y| (494..650).any(|x| frame.pixel(x, y) == 0xffacafa2))
+        };
+        assert!(!has_text(&empty));
+        assert!(has_text(&multi), "missing MIME detail at y={top}");
+    }
+}
+
+#[test]
 fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
     let kinds = [
         (Icon::Tab, "Chrome tab"),

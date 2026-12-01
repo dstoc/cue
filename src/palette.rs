@@ -114,7 +114,7 @@ struct Frame {
     query: String,
     caret: usize,
     selected: usize,
-    // Before the first interaction, follow the top-ranked suggestion as providers arrive.
+    // Navigation or activation pins the chosen row while it still matches.
     keep_identity: bool,
     first: usize,
 }
@@ -168,11 +168,7 @@ impl Palette {
         rows: Result<Vec<Item>, LoadError>,
         notice: Option<&'static str>,
     ) -> bool {
-        let selected = if self.frame.keep_identity {
-            self.selected_key()
-        } else {
-            None
-        };
+        let selected = self.pinned_key();
         let Some(source) = self.sources.get_mut(ticket.provider) else {
             return false;
         };
@@ -232,13 +228,14 @@ impl Palette {
         let Some(key) = self.selected_key() else {
             return Effect::Stay;
         };
-        let item = self.selected_item().unwrap();
         if alternatives {
-            if !item.alternatives.is_empty() {
+            if !self.selected_item().unwrap().alternatives.is_empty() {
                 self.enter(Scope::Actions(key));
             }
             return Effect::Stay;
         }
+        self.frame.keep_identity = true;
+        let item = self.selected_item().unwrap();
         let target = match &self.frame.scope {
             Scope::Actions(target) => target.clone(),
             _ => key,
@@ -311,6 +308,14 @@ impl Palette {
         })
     }
 
+    fn pinned_key(&self) -> Option<Key> {
+        if self.frame.keep_identity {
+            self.selected_key()
+        } else {
+            None
+        }
+    }
+
     pub fn selected_item(&self) -> Option<&Item> {
         self.matches
             .get(self.frame.selected)
@@ -350,20 +355,19 @@ impl Palette {
                 .collect();
         }
         self.matches = self.ranked(selected.as_ref());
-        self.frame.selected = selected
-            .and_then(|key| {
-                self.matches
-                    .iter()
-                    .position(|&row| self.identity(row) == (key.provider, key.id.as_str()))
-            })
-            .unwrap_or(0);
+        let position = selected.and_then(|key| {
+            self.matches
+                .iter()
+                .position(|&row| self.identity(row) == (key.provider, key.id.as_str()))
+        });
+        self.frame.keep_identity = position.is_some();
+        self.frame.selected = position.unwrap_or(0);
         self.reveal_selection();
     }
 
     fn filter(&mut self) {
-        self.frame.keep_identity = true;
         self.action_error = None;
-        self.refresh(self.selected_key());
+        self.refresh(self.pinned_key());
     }
 
     pub fn set_capacity(&mut self, visible_rows: usize) {
@@ -454,7 +458,7 @@ impl Palette {
             self.move_left();
             self.frame.query.remove(self.frame.caret);
             self.filter();
-        } else if self.frame.query.is_empty() && matches!(self.frame.scope, Scope::Provider(..)) {
+        } else if self.frame.query.is_empty() && !self.history.is_empty() {
             self.back();
             return true;
         }

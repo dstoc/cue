@@ -11,9 +11,29 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    container: archlinux:base
     steps:
+      - name: Install build and compositor test tools
+        run: |
+          pacman -Syu --noconfirm --needed git gcc rustup pkgconf cairo libxkbcommon wayland ttf-dejavu python-pillow python-pywayland wlr-protocols river grim wev wtype curl
+      - name: Install Stile for the two-output test
+        run: |
+          curl --fail --location --retry 3 --output /tmp/stile.tar.gz \
+            https://github.com/dstoc/stile/releases/download/v0.1.1/stile-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+          echo 'f69b63c0e0b816ff264e163eaccfe167744a94fb3dbe116835d7813ff77d766f  /tmp/stile.tar.gz' | sha256sum --check
+          tar -xzf /tmp/stile.tar.gz -C /usr/local/bin stile
       - uses: actions/checkout@v4
       - name: Install the repository toolchain
-        run: rustup toolchain install
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: scripts/all-checks.sh
+        env:
+          CUE_TEST_RIVER: 1
+          CUE_SCREENSHOT_DIR: target/screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cue-render-tests
+          path: target/screenshots/*.png
+          if-no-files-found: error

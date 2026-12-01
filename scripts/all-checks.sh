@@ -12,3 +12,8 @@ done
 
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+
+if [[ ${CUE_TEST_RIVER:-0} == 1 ]]; then
+  cargo build --locked
+  python3 tests/headless.py "${CARGO_TARGET_DIR:-target}/debug/cue"
+fi

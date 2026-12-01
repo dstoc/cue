@@ -86,13 +86,13 @@ def write_probe(path, binary, evidence):
     # and exit status. The registered native host still runs the original binary.
     # The startup sampler has a short budget. Forward observation calls directly.
     probe = path.with_name("record-chromectl.py")
-    path.write_text("#!/bin/sh\n"
+    path.write_text("#!/bin/bash\n"
                     'if [ "$1" = windows ]; then\n'
                     f"  if [ -f {shlex.quote(str(evidence / 'focus'))} ]; then phase=after; else phase=before; fi\n"
-                    f'  sample=$(mktemp {shlex.quote(str(evidence))}/window-"$phase".XXXXXX) || exit 1\n'
-                    f'  {shlex.quote(str(binary))} "$@" > "$sample"; status=$?\n'
-                    f'  echo "$sample" >> {shlex.quote(str(evidence / "observations"))}\n'
-                    '  cat "$sample"; exit "$status"\nfi\n'
+                    f'  sample={shlex.quote(str(evidence))}/window-"$phase".$$."$EPOCHREALTIME"\n'
+                    '  : > "$sample" || exit 1\n'
+                    f'  printf "%s\\n" "$sample" >> {shlex.quote(str(evidence / "observations"))} || exit 1\n'
+                    f'  exec {shlex.quote(str(binary))} "$@" > >(tee "$sample")\nfi\n'
                     f'exec python3 {shlex.quote(str(probe))} "$@"\n')
     probe.write_text(f"""#!/usr/bin/env python3
 import json, pathlib, subprocess, sys
@@ -435,10 +435,12 @@ def test(args, root):
                   f"including the ordinary target: {target_ref in layer_claims}.", flush=True)
         launch_time = time.monotonic()
         run("wtype", "-k", "F8")
-        wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
-        print(f"F8 to observed exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
-              "(upper bound including input, IPC and polling).", flush=True)
+        # The provider starts after Cue's bounded observation. Poll its local marker so
+        # the fixture does not start additional docker exec processes during that observation.
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
+        wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+        print(f"F8 to verified live list and exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
+              "(includes input, provider completion, IPC and polling).", flush=True)
         print(f"First Cue Stile connection before typing (ms from connection): {stile_reads}", flush=True)
         observations = evidence / "observations"
         def samples(phase=None):

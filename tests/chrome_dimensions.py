@@ -55,8 +55,8 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
             drop.touch()
         wait_for_ordinary_desktop(stile, pairs[origin][0], ordinary_view)
         run("wtype", "-k", "F8")
-        wait("Cue took exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
         wait("Cue loaded the Chrome tabs", (evidence / "list").is_file)
+        wait("Cue took exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
         run("wtype", "-d", "20", "Chrome Tabs", "-k", "Return")
         run("wtype", "-d", "20", "Juniper")
         if drop_size_read:

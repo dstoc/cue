@@ -19,6 +19,16 @@ pub struct Ordinary {
     pub app: String,
 }
 
+impl Ordinary {
+    /// A render can advance Stile's revision while this ordinary window keeps focus.
+    pub fn same_window_as(&self, later: &Self) -> bool {
+        self.instance == later.instance
+            && self.id == later.id
+            && self.app == later.app
+            && self.revision <= later.revision
+    }
+}
+
 pub struct Desktop {
     reader: BufReader<UnixStream>,
     next_id: u64,
@@ -226,7 +236,7 @@ impl Desktop {
         let windows =
             self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
         if windows.instance != origin.instance
-            || windows.revision != origin.revision
+            || windows.revision < origin.revision
             || !windows
                 .result
                 .iter()

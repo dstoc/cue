@@ -235,7 +235,7 @@ fn observes_two_chrome_windows_and_rechecks_the_preselected_id() {
     let rows = json!([terminal, b, window(true)]);
     wire(
         vec![
-            (get("windows"), reply(1, 3, rows.clone())),
+            (get("windows"), reply(1, 4, rows.clone())),
             (get("state"), state(2, 7, "A")),
             (get("windows"), reply(3, 7, rows)),
             (
@@ -334,13 +334,13 @@ fn declines_a_changed_origin_or_complement_after_observation() {
 }
 
 #[test]
-fn requires_the_same_stile_revision_and_ordinary_focus_to_observe_a_pair() {
+fn requires_the_same_stile_instance_and_ordinary_focus_to_observe_a_pair() {
     let a = candidate();
     let rows = json!([window(true), named("B", &a.app, false)]);
     let mut restart = reply(1, 3, rows.clone());
     restart["instance"] = json!("another");
     for response in [
-        reply(1, 4, rows),
+        reply(1, 2, rows),
         restart,
         reply(1, 3, json!([window(true), named("B", &a.app, true)])),
         reply(1, 3, json!([window(false), named("B", &a.app, true)])),
@@ -350,4 +350,32 @@ fn requires_the_same_stile_revision_and_ordinary_focus_to_observe_a_pair() {
             assert!(desktop.other_chrome(&a, deadline()).is_none());
         });
     }
+}
+
+#[test]
+fn pre_overlay_bracket_compares_focus_identity_without_pinning_a_render_revision() {
+    let first = candidate();
+    let later = Ordinary {
+        revision: 8,
+        ..first.clone()
+    };
+    assert!(first.same_window_as(&later));
+    assert!(!later.same_window_as(&first));
+    let intervening_window = Ordinary {
+        id: "B".into(),
+        revision: 5,
+        ..first.clone()
+    };
+    assert!(!first.same_window_as(&intervening_window));
+    assert!(!intervening_window.same_window_as(&later));
+    assert!(!first.same_window_as(&Ordinary {
+        app: "foot".into(),
+        ..later.clone()
+    }));
+    assert!(!first.same_window_as(&Ordinary {
+        instance: "another".into(),
+        ..later
+    }));
+    // Equal Stile endpoints alone cannot prove the absence of an unobserved A→B→A.
+    // The caller also compares the epochs of the two ordinary Chrome observations.
 }

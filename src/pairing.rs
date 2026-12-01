@@ -54,7 +54,7 @@ impl Candidate {
         let other = browser
             .other_window_ref()
             .and_then(|_| desktop.other_chrome(&ordinary, deadline));
-        if browser != focused(deadline)? || ordinary != desktop.ordinary(deadline)? {
+        if browser != focused(deadline)? || !ordinary.same_window_as(&desktop.ordinary(deadline)?) {
             return None;
         }
         (Instant::now() < deadline).then_some(Self {

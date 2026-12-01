@@ -1,25 +1,48 @@
 """Observe Cue's Stile requests on the disposable desktop without supplying any window IDs."""
 from contextlib import contextmanager
+import itertools
 import json
 import os
 import socket
 import socketserver
 import threading
+import time
 
 
 @contextmanager
 def trace_stile(path, upstream, chrome_receipt):
     mutations = []
+    reads = []
+    connections = itertools.count()
 
     class Relay(socketserver.StreamRequestHandler):
         def handle(self):
             with socket.socket(socket.AF_UNIX) as real:
                 real.connect(str(upstream))
+                first = next(connections) == 0
+                connected = time.monotonic()
+                pending = {}
 
                 def replies():
                     try:
-                        while chunk := real.recv(65536):
-                            self.request.sendall(chunk)
+                        with real.makefile("rb") as stream:
+                            while row := stream.readline(512 * 1024 + 2):
+                                assert row.endswith(b"\n") and len(row) <= 512 * 1024 + 1
+                                self.request.sendall(row)
+                                if not first:
+                                    continue
+                                reply = json.loads(row)
+                                record = pending.pop(reply.get("id"), None)
+                                if record is None:
+                                    continue
+                                record.update(reply_ms=round(1000 * (time.monotonic() - connected)),
+                                              revision=reply.get("revision"))
+                                result = reply.get("result")
+                                if record["get"] == "state" and isinstance(result, dict):
+                                    record.update(window=result.get("focused_window"), locked=result.get("locked"),
+                                                  exclusive=result.get("exclusive_layer_focus"))
+                                elif record["get"] == "focused" and isinstance(result, dict):
+                                    record["window"] = (result.get("window") or {}).get("id")
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                     finally:
@@ -35,6 +58,10 @@ def trace_stile(path, upstream, chrome_receipt):
                         assert row.endswith(b"\n") and len(row) <= 256 * 1024 + 1
                         message = json.loads(row)
                         cmd = message["command"]
+                        if first and cmd.get("op") == "get" and len(reads) < 8:
+                            record = {"get": cmd["what"], "request_ms": round(1000 * (time.monotonic() - connected))}
+                            pending[message["id"]] = record
+                            reads.append(record)
                         if cmd.get("op") == "focus_window":
                             mutations.append((cmd, message.get("warp"), chrome_receipt.is_file()))
                         real.sendall(row)
@@ -51,7 +78,7 @@ def trace_stile(path, upstream, chrome_receipt):
         runner = threading.Thread(target=server.serve_forever, daemon=True)
         runner.start()
         try:
-            yield mutations
+            yield mutations, reads
         finally:
             server.shutdown()
             runner.join(timeout=2)

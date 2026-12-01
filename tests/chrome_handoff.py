@@ -250,7 +250,7 @@ def test(args, root):
         # Only the F8-launched process uses the transparent relay. The fixture creates its
         # window oracle separately; Cue gets no mapping from the oracle.
         socket = runtime / "cue-stile.sock"
-        mutations = children.enter_context(trace_stile(
+        mutations, stile_reads = children.enter_context(trace_stile(
             socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus"))
         config = root / "stile.toml"
         exit_file = evidence / "cue-exit"
@@ -376,6 +376,7 @@ def test(args, root):
         print(f"F8 to observed exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
               "(upper bound including input, IPC and polling).", flush=True)
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
+        print(f"First Cue Stile connection before typing (ms from connection): {stile_reads}", flush=True)
         observations = evidence / "observations"
         def samples(phase=None):
             readings = []

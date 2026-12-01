@@ -1,8 +1,8 @@
 # Cue
 
-Cue is a keyboard-first command palette for Wayland. Cue opens on River with Stile. This prototype searches a sample snapshot that arrives independently of keyboard input. The sample data lets you try scopes and actions without reading desktop data.
+Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-focused output and loads Stile's windows and workspaces independently. Search by window title, application, workspace or monitor. Select **Windows** or **Workspaces** to narrow the search.
 
-Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Stile places the overlay on the keyboard-focused output. Type to search the full snapshot, or select **Sample results** to narrow the search. The empty global query shows up to eight suggestions. Use the arrow keys or pointer to select a result. Ctrl+Enter opens its available actions. Escape returns to the previous query and selection, then closes Cue at the top level. Enter on a sample row dismisses the prototype.
+Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter switches to the selected window or workspace after Cue releases the keyboard. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)

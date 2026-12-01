@@ -181,6 +181,8 @@ def test(args, root):
                 assert len(rows) == len(data["tabs"]) == len(initial_tabs), "Changed fixture tab count"
                 assert rows.keys() == initial_tabs.keys(), "Changed fixture tab set"
                 assert windows() == initial_windows, "Changed Stile window set, workspace or visibility"
+                workspaces = {o["name"]: o["visible_workspace"] for o in stile("get", "outputs")}
+                assert workspaces == initial_workspaces, "Moved a workspace to another output"
                 for name, row in rows.items():
                     assert identity(row) == identity(initial_tabs[name]), f"Changed {name} tab identity"
                     assert row["active"] is expected_active[name], f"Unexpected {name} activation"
@@ -219,11 +221,15 @@ def test(args, root):
         start("river", "-no-xwayland", "-c", 'echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/display"')
         env["WAYLAND_DISPLAY"] = wait("River socket", lambda: marker.exists() and marker.read_text().strip())
         config = root / "stile.toml"
+        exit_file = evidence / "cue-exit"
+        launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
+                  "cue-fixture", str(cue), str(exit_file)]
         config.write_text('version = 1\n[mouse]\nfocus_follows_mouse = false\n[bindings.press]\n'
-                          'F8 = { command = { op = "spawn", argv = [' + json.dumps(str(cue))
-                          + '] }, warp = false }\n')
+                          'F8 = { command = { op = "spawn", argv = ' + json.dumps(launch)
+                          + ' }, warp = false }\n')
         start("stile", "run", "--session", "nested", "--config", config)
         source_output, target_output = wait("two River outputs", outputs)
+        initial_workspaces = {o["name"]: o["visible_workspace"] for o in (source_output, target_output)}
         start("wtype", "-", stdin=subprocess.PIPE)
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
@@ -274,6 +280,9 @@ def test(args, root):
         # The pinned worker sets true only after windows.update(tab.windowId, {focused: true})
         # returns that same window ID for the tab it just activated.
         assert response == json.loads((args.specimens / "focus.json").read_text()), response
+        status = wait("the F8-launched Cue process exited",
+                      lambda: exit_file.is_file() and exit_file.read_text().strip())
+        assert int(status) == 0, f"Cue exited {status} after the focus reply"
         expected_active[target["title"]] = True
         expected_active[sibling["title"]] = False
         before = tabs()

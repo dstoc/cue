@@ -63,6 +63,8 @@ impl Item {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     Stay,
+    LoadScope(Ticket),
+    CloseScope,
     Dismiss,
     Run {
         provider: &'static str,
@@ -83,11 +85,38 @@ pub enum LoadError {
     Unavailable,
 }
 
+struct OnDemand {
+    shortcut: Item,
+    empty_message: &'static str,
+}
+
 #[derive(Default)]
 struct Snapshot {
+    on_demand: Option<OnDemand>,
     pending: Option<Ticket>,
     items: Vec<Item>,
     notice: Option<&'static str>,
+}
+
+impl Snapshot {
+    // Scope-only providers do not supply empty-query suggestions.
+    fn suggestions(&self) -> &[Item] {
+        if self.on_demand.is_some() {
+            &[]
+        } else {
+            &self.items
+        }
+    }
+
+    fn rows(&self, scope: &Scope) -> &[Item] {
+        if let Some(deferred) = &self.on_demand
+            && *scope == Scope::Global
+        {
+            std::slice::from_ref(&deferred.shortcut)
+        } else {
+            &self.items
+        }
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -142,6 +171,24 @@ impl Palette {
         Self::default()
     }
 
+    /// Advertise the shortcut without requesting data from the provider.
+    pub fn add_on_demand_scope(
+        &mut self,
+        provider: &'static str,
+        label: &str,
+        icon: Icon,
+        empty_message: &'static str,
+    ) {
+        let selected = self.pinned_key();
+        let mut shortcut = Item::new("scope", label, "", Action::Scope(label.into()));
+        shortcut.icon = icon;
+        self.sources.entry(provider).or_default().on_demand = Some(OnDemand {
+            shortcut,
+            empty_message,
+        });
+        self.refresh(selected);
+    }
+
     pub fn start_snapshot(&mut self, provider: &'static str) -> Ticket {
         self.generation += 1;
         let ticket = Ticket {
@@ -176,7 +223,9 @@ impl Palette {
             return false;
         }
         source.pending = None;
-        source.notice = notice;
+        source.notice = notice.or_else(|| {
+            (source.on_demand.is_some() && rows.is_err()).then_some("Could not load results.")
+        });
         let mut ids = HashSet::new();
         source.items = rows
             .unwrap_or_default()
@@ -197,7 +246,7 @@ impl Palette {
             self.sources
                 .iter()
                 .filter_map(|(provider, source)| match &self.frame.scope {
-                    Scope::Global => source.notice,
+                    Scope::Global if source.on_demand.is_none() => source.notice,
                     Scope::Provider(current, _) if current == provider => source.notice,
                     _ => None,
                 });
@@ -209,10 +258,30 @@ impl Palette {
 
     pub fn loading(&self) -> bool {
         match &self.frame.scope {
-            Scope::Global => self.sources.values().any(|source| source.pending.is_some()),
+            Scope::Global => self
+                .sources
+                .values()
+                .any(|source| source.on_demand.is_none() && source.pending.is_some()),
             Scope::Provider(provider, _) => self.sources[provider].pending.is_some(),
             Scope::Actions(_) => false,
         }
+    }
+
+    pub fn empty_message(&self) -> Option<&'static str> {
+        if !self.matches.is_empty() || self.loading() {
+            return None;
+        }
+        if let Scope::Provider(provider, _) = self.frame.scope
+            && let Some(deferred) = &self.sources[provider].on_demand
+        {
+            if self.notices().next().is_some() {
+                return None;
+            }
+            if self.query().is_empty() {
+                return Some(deferred.empty_message);
+            }
+        }
+        Some("No matches")
     }
 
     pub fn scope_label(&self) -> Option<&str> {
@@ -243,8 +312,14 @@ impl Palette {
         match &item.primary {
             Action::Dismiss => Effect::Dismiss,
             Action::Scope(name) => {
+                let load = self.frame.scope == Scope::Global
+                    && self.sources[target.provider].on_demand.is_some();
                 self.enter(Scope::Provider(target.provider, name.clone()));
-                Effect::Stay
+                if load {
+                    Effect::LoadScope(self.start_snapshot(target.provider))
+                } else {
+                    Effect::Stay
+                }
             }
             Action::Run(action) => Effect::Run {
                 provider: target.provider,
@@ -257,9 +332,21 @@ impl Palette {
     pub fn back(&mut self) -> Effect {
         self.action_error = None;
         if let Some((frame, selected)) = self.history.pop() {
+            let mut effect = Effect::Stay;
+            if frame.scope == Scope::Global
+                && let Scope::Provider(provider, _) = self.frame.scope
+            {
+                let source = self.sources.get_mut(provider).unwrap();
+                if source.on_demand.is_some() {
+                    source.pending = None;
+                    source.items.clear();
+                    source.notice = None;
+                    effect = Effect::CloseScope;
+                }
+            }
             self.frame = frame;
             self.refresh(selected);
-            Effect::Stay
+            effect
         } else {
             Effect::Dismiss
         }
@@ -288,7 +375,7 @@ impl Palette {
 
     fn row(&self, row: Row) -> &Item {
         match row {
-            Row::Result(provider, index) => &self.sources[provider].items[index],
+            Row::Result(provider, index) => &self.sources[provider].rows(&self.frame.scope)[index],
             Row::Alternative(_, index) => &self.menu[index],
         }
     }
@@ -452,17 +539,16 @@ impl Palette {
         self.frame.caret = self.frame.query.len();
     }
 
-    /// Returns true when an empty filter was removed.
-    pub fn backspace(&mut self) -> bool {
+    /// An empty filter pops one scope and returns its exit effect.
+    pub fn backspace(&mut self) -> Option<Effect> {
         if self.frame.caret > 0 {
             self.move_left();
             self.frame.query.remove(self.frame.caret);
             self.filter();
         } else if self.frame.query.is_empty() && !self.history.is_empty() {
-            self.back();
-            return true;
+            return Some(self.back());
         }
-        false
+        None
     }
 
     pub fn delete(&mut self) {

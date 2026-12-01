@@ -130,9 +130,11 @@ impl Overlay {
                 if repeated && (input.backspace_popped || self.palette.query().is_empty()) {
                     return;
                 }
-                input.backspace_popped = self.palette.backspace();
-                if input.backspace_popped {
+                let popped = self.palette.backspace();
+                input.backspace_popped = popped.is_some();
+                if let Some(effect) = popped {
                     self.cancel_restore();
+                    self.apply(effect);
                 }
             }
             Keysym::Delete => self.palette.delete(),

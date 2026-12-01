@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: dstoc/chromectl
-          ref: 7d771aca63f196562ada50d65b04f11ce2ae54d7
+          ref: f0a2ccb49dd582c005fc1c74330cf865b1dd96df
           path: producer
           persist-credentials: false
       - id: browser
@@ -58,5 +58,16 @@ jobs:
           fixture="$CUE_FIXTURE"
           python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
             --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1
+      - name: Install private X display input and consent controls
+        run: sudo apt-get update -qq && sudo apt-get install -y xdotool xclip python3-pyatspi at-spi2-core
+      - name: Restore an exact closed tab and window from Cue
+        env:
+          BROWSER: ${{ steps.browser.outputs.chrome-path }}
+        run: |
+          fixture="$CUE_FIXTURE"
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/chrome_handoff.py \
+            "$fixture/cue" producer/target/debug/chromectl "$BROWSER" --shared "$fixture" \
+            --desktop-container cue-desktop --specimens producer/fixtures/v1 \
+            --recent-sessions producer/scripts/live-sessions.py
       - if: always()
         run: docker rm --force cue-desktop || true

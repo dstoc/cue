@@ -36,23 +36,51 @@ def oversized_tabs(runtime):
 
 runtime = Path(os.environ["XDG_RUNTIME_DIR"])
 fixtures = Path(__file__).resolve().parent / "fixtures" / "chromectl-v1"
-list_reply, focus_reply = (runtime / "chrome-replies").read_text().split()
+tabs, focus = (runtime / "chrome-replies").read_text().split()
+recent, restore = (runtime / "recent-replies").read_text().split()
 args = sys.argv[1:]
 call = {"args": args}
-reply = None
-if args == ["tabs", "--json"]:
-    reply = list_reply
-elif len(args) == 2 and args[0] == "focus":
-    # Observe the real compositor at entry to the fake focus operation.
+reply = "unsupported"
+if args in (["tabs", "--json"], ["recent", "--json"]):
+    reply = tabs if args[0] == "tabs" else recent
+elif len(args) == 2 and args[0] in ("focus", "restore"):
+    # Sample the real compositor at entry to either terminal Chrome action.
     state = subprocess.check_output(["stile", "get", "state"], timeout=1)
     call["exclusive"] = json.loads(state)["result"]["exclusive_layer_focus"]
-    reply = focus_reply
+    reply = focus if args[0] == "focus" else restore
+
 with (runtime / "chrome-calls").open("a") as log:
     print(json.dumps(call), file=log)
-if reply is None:
+if reply == "unsupported":
     sys.exit(2)
 if reply == "oversized-tabs":
     oversized_tabs(runtime)
+    sys.exit(0)
+if reply == "hang":
+    if args == ["recent", "--json"]:
+        (runtime / "recent-list-pid").write_text(str(os.getpid()))
+    time.sleep(12)
+    sys.exit(1)
+if reply == "oversized-recent":
+    # Each profile fits in one native message with fewer than 25 entries.
+    # Stream the valid aggregate without storing a 32 MiB fixture file.
+    (runtime / "recent-overflow-pid").write_text(str(os.getpid()))
+    out = sys.stdout.buffer
+    out.write(b'{"schema_version":1,"sessions":[')
+    long_url = "https://example.invalid/" + "a" * (40 * 1024)
+    for profile in range(36):
+        connection = f"{profile:032x}"
+        for entry in range(24):
+            if profile or entry:
+                out.write(b",")
+            row = {"session_ref": f"s1.{connection}.d0be403d-9770-446f-b5cf-{entry:012x}",
+                   "profile_id": connection, "profile_label": None, "kind": "tab",
+                   "last_modified_s": 1700000000, "title": "Oversized fixture entry",
+                   "url": long_url, "tab_count": 1}
+            out.write(json.dumps(row, separators=(",", ":")).encode())
+    out.write(b'],"warnings":[]}\n')
+    out.flush()
+    time.sleep(12)  # The bounded reader must stop the command without waiting for EOF.
     sys.exit(0)
 payload = (fixtures / f"{reply}.json").read_bytes()
 sys.stdout.buffer.write(payload)

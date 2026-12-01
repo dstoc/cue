@@ -8,8 +8,8 @@ use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
-    adapters::{Error as AdapterError, richclip},
-    palette::{Effect, Palette},
+    adapters::{Error as AdapterError, recent, richclip},
+    palette::{Effect, Icon, Palette, Ticket},
     render,
 };
 use smithay_client_toolkit::{
@@ -61,6 +61,13 @@ pub fn run() -> Result<Effect> {
     request_available_size(&layer);
 
     let mut queries = Jobs::default();
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope(
+        Source::Recent.id(),
+        recent::SCOPE,
+        Icon::Tab,
+        "No recently closed tabs or windows",
+    );
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -72,13 +79,14 @@ pub fn run() -> Result<Effect> {
         layer,
         scale,
         opened,
-        palette: Palette::empty(),
+        palette,
         size: None,
         dirty: true,
         awaiting_frame: false,
         exit: None,
         input_error: None,
         restore: None,
+        recent: None,
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -86,19 +94,7 @@ pub fn run() -> Result<Effect> {
 
     for source in Source::ALL {
         let ticket = overlay.palette.start_snapshot(source.id());
-        events
-            .handle()
-            .insert_source(queries.snapshot(source), move |event, _, overlay| {
-                let result = match event {
-                    channel::Event::Msg(result) => result,
-                    channel::Event::Closed => source.unavailable(),
-                };
-                overlay.dirty |=
-                    overlay
-                        .palette
-                        .finish_snapshot_with_notice(ticket, result.rows, result.notice);
-            })
-            .map_err(|e| e.error)?;
+        overlay.watch_snapshot(source, ticket, &mut queries)?;
     }
 
     let terminal = loop {
@@ -148,12 +144,55 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
+    recent: Option<(RegistrationToken, Jobs)>,
 }
 
 impl Overlay {
+    fn watch_snapshot(
+        &self,
+        source: Source,
+        ticket: Ticket,
+        jobs: &mut Jobs,
+    ) -> Result<RegistrationToken> {
+        Ok(self
+            .handle
+            .insert_source(jobs.snapshot(source), move |event, _, overlay| {
+                let result = match event {
+                    channel::Event::Msg(result) => result,
+                    channel::Event::Closed => source.unavailable(),
+                };
+                overlay.dirty |=
+                    overlay
+                        .palette
+                        .finish_snapshot_with_notice(ticket, result.rows, result.notice);
+            })
+            .map_err(|e| e.error)?)
+    }
+
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Stay => {}
+            Effect::LoadScope(ticket) => {
+                let mut job = Jobs::default();
+                let source = Source::Recent;
+                match self.watch_snapshot(source, ticket, &mut job) {
+                    Ok(token) => self.recent = Some((token, job)),
+                    Err(_) => {
+                        let failure = source.unavailable();
+                        self.palette.finish_snapshot_with_notice(
+                            ticket,
+                            failure.rows,
+                            failure.notice,
+                        );
+                    }
+                }
+            }
+            Effect::CloseScope => {
+                if let Some((token, job)) = self.recent.take() {
+                    self.handle.remove(token);
+                    drop(job);
+                }
+            }
             Effect::Run {
                 provider: CLIPBOARD,
                 id,

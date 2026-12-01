@@ -1,6 +1,10 @@
 use crate::palette::Palette;
 use cairo::{Context, FontSlant, FontWeight, LineCap, Operator};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    borrow::Cow,
+    f64::consts::{FRAC_PI_2, PI, TAU},
+    time::Duration,
+};
 
 const SEARCH_HEIGHT: u32 = 64;
 const ROW_HEIGHT: u32 = 48;
@@ -25,15 +29,19 @@ fn list_width(width: u32) -> f64 {
     }
 }
 
-/// Returns the row's offset within the visible list. The palette checks that the row exists.
-pub fn row_at(width: u32, height: u32, x: f64, y: f64) -> Option<usize> {
+/// Returns the offset of a displayed result. Unused space and the loading bar have no target.
+pub fn row_at(palette: &Palette, width: u32, height: u32, x: f64, y: f64) -> Option<usize> {
     let inset = f64::from(INSET);
     let top = f64::from(SEARCH_HEIGHT + INSET);
     if !(inset..list_width(width) - inset).contains(&x) || y < top {
         return None;
     }
     let row = ((y - top) / f64::from(ROW_HEIGHT)).floor();
-    (row < visible_capacity(height) as f64).then_some(row as usize)
+    let displayed = palette
+        .visible_items()
+        .take(visible_capacity(height))
+        .count();
+    (row < displayed as f64).then_some(row as usize)
 }
 
 fn color(ctx: &Context, rgb: u32) {
@@ -60,7 +68,21 @@ fn search(ctx: &Context, palette: &Palette, width: f64) -> Result<(), cairo::Err
     ctx.line_to(39.0, 41.0);
     ctx.stroke()?;
 
-    let left = 54.0;
+    let mut left = 54.0;
+    if let Some(scope) = palette.scope_label() {
+        ctx.set_font_size(15.0);
+        let limit = ((width - left - 20.0) * 0.38).max(0.0);
+        let scope = cairo_text(scope);
+        let scope_width = ctx.text_extents(&scope)?.x_advance().min(limit);
+        color(ctx, CARET);
+        ctx.move_to(left, 38.0);
+        label(ctx, &scope, scope_width)?;
+        left += scope_width + 12.0;
+        color(ctx, RULE);
+        ctx.rectangle(left, 21.0, 1.0, 23.0);
+        ctx.fill()?;
+        left += 13.0;
+    }
     let field_width = (width - left - 20.0).max(0.0);
     ctx.save()?;
     ctx.rectangle(left, 8.0, field_width, 48.0);
@@ -70,6 +92,7 @@ fn search(ctx: &Context, palette: &Palette, width: f64) -> Result<(), cairo::Err
     let prefix_width = ctx.text_extents(&query[..palette.caret()])?.x_advance();
     let caret_x = left + prefix_width.min((field_width - 2.0).max(0.0));
     if query.is_empty() {
+        color(ctx, MUTED);
         ctx.move_to(left + 4.0, 40.0);
         ctx.show_text("Search")?;
     } else {
@@ -93,17 +116,19 @@ fn item_icon(ctx: &Context, x: f64, y: f64) -> Result<(), cairo::Error> {
     ctx.stroke()
 }
 
-fn label(ctx: &Context, text: &str, width: f64) -> Result<(), cairo::Error> {
+fn cairo_text(text: &str) -> Cow<'_, str> {
     // Cairo's text API takes C strings. Keep one malformed title from closing the palette.
-    let sanitized;
-    let text = if text.contains('\0') {
-        sanitized = text.replace('\0', "�");
-        &sanitized
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', "�"))
     } else {
-        text
-    };
-    if ctx.text_extents(text)?.x_advance() <= width {
-        return ctx.show_text(text);
+        Cow::Borrowed(text)
+    }
+}
+
+fn label(ctx: &Context, text: &str, width: f64) -> Result<(), cairo::Error> {
+    let text = cairo_text(text);
+    if ctx.text_extents(&text)?.x_advance() <= width {
+        return ctx.show_text(&text);
     }
     let available = width - ctx.text_extents("…")?.x_advance();
     if available < 0.0 {
@@ -124,7 +149,27 @@ fn label(ctx: &Context, text: &str, width: f64) -> Result<(), cairo::Error> {
     ctx.show_text("…")
 }
 
-fn results(ctx: &Context, palette: &Palette, width: f64, height: u32) -> Result<(), cairo::Error> {
+fn loading_bar(ctx: &Context, width: f64, top: f64, elapsed: Duration) -> Result<(), cairo::Error> {
+    let left = f64::from(INSET);
+    let track = (width - 2.0 * left).max(0.0);
+    let segment = track * 0.25;
+    let phase = (elapsed.as_millis() % 1600) as f64 / 800.0;
+    let progress = 1.0 - (phase - 1.0).abs();
+    color(ctx, RULE);
+    ctx.rectangle(left, top, track, 3.0);
+    ctx.fill()?;
+    color(ctx, CARET);
+    ctx.rectangle(left + (track - segment) * progress, top, segment, 3.0);
+    ctx.fill()
+}
+
+fn results(
+    ctx: &Context,
+    palette: &Palette,
+    width: f64,
+    height: u32,
+    elapsed: Duration,
+) -> Result<(), cairo::Error> {
     let inset = f64::from(INSET);
     ctx.save()?;
     ctx.rectangle(
@@ -135,17 +180,13 @@ fn results(ctx: &Context, palette: &Palette, width: f64, height: u32) -> Result<
     );
     ctx.clip();
     ctx.set_font_size(16.0);
-    if palette.selected_title().is_none() {
+    if palette.selected_item().is_none() && !palette.loading() {
         color(ctx, MUTED);
         ctx.move_to(22.0, 106.0);
         ctx.show_text("No matches")?;
     }
-    for (index, (title, selected)) in palette
-        .visible_rows()
-        .take(visible_capacity(height))
-        .enumerate()
-    {
-        let top = f64::from(SEARCH_HEIGHT + INSET) + index as f64 * f64::from(ROW_HEIGHT);
+    let mut top = f64::from(SEARCH_HEIGHT + INSET);
+    for (item, selected) in palette.visible_items().take(visible_capacity(height)) {
         if selected && width > 2.0 * inset {
             color(ctx, SELECTION);
             rounded(
@@ -160,14 +201,37 @@ fn results(ctx: &Context, palette: &Palette, width: f64, height: u32) -> Result<
         }
         color(ctx, if selected { INK } else { MUTED });
         item_icon(ctx, 23.0, top + 14.0)?;
+        let detail = if item.subtitle.is_empty() {
+            item.metadata.first().map(String::as_str).unwrap_or("")
+        } else {
+            &item.subtitle
+        };
+        let text_width = width - 56.0 - 20.0;
+        ctx.set_font_size(16.0);
         color(ctx, INK);
-        ctx.move_to(56.0, top + 30.0);
-        label(ctx, title, width - 56.0 - 20.0)?;
+        ctx.move_to(56.0, top + if detail.is_empty() { 30.0 } else { 22.0 });
+        label(ctx, &item.title, text_width)?;
+        if !detail.is_empty() {
+            color(ctx, if selected { INK } else { MUTED });
+            ctx.set_font_size(12.0);
+            ctx.move_to(56.0, top + 38.0);
+            label(ctx, detail, text_width)?;
+        }
+        top += f64::from(ROW_HEIGHT);
+    }
+    if palette.loading() {
+        loading_bar(ctx, width, top, elapsed)?;
     }
     ctx.restore()
 }
 
-pub fn draw(ctx: &Context, palette: &Palette, width: u32, height: u32) -> Result<(), cairo::Error> {
+pub fn draw(
+    ctx: &Context,
+    palette: &Palette,
+    width: u32,
+    height: u32,
+    elapsed: Duration,
+) -> Result<(), cairo::Error> {
     ctx.save()?;
     ctx.set_operator(Operator::Clear);
     ctx.paint()?;
@@ -181,7 +245,7 @@ pub fn draw(ctx: &Context, palette: &Palette, width: u32, height: u32) -> Result
     ctx.paint()?;
     ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
     search(ctx, palette, w)?;
-    results(ctx, palette, list, height)?;
+    results(ctx, palette, list, height, elapsed)?;
 
     if list < w {
         color(ctx, PREVIEW);
@@ -190,7 +254,7 @@ pub fn draw(ctx: &Context, palette: &Palette, width: u32, height: u32) -> Result
         color(ctx, RULE);
         ctx.rectangle(list, f64::from(SEARCH_HEIGHT), 1.0, h);
         ctx.fill()?;
-        if let Some(title) = palette.selected_title() {
+        if let Some(item) = palette.selected_item() {
             ctx.save()?;
             ctx.rectangle(list + 24.0, f64::from(SEARCH_HEIGHT), w - list - 48.0, h);
             ctx.clip();
@@ -200,7 +264,20 @@ pub fn draw(ctx: &Context, palette: &Palette, width: u32, height: u32) -> Result
             ctx.set_font_size(22.0);
             color(ctx, INK);
             ctx.move_to(list + 24.0, 147.0);
-            label(ctx, title, w - list - 48.0)?;
+            let text_width = w - list - 48.0;
+            label(ctx, &item.title, text_width)?;
+            ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
+            ctx.set_font_size(14.0);
+            color(ctx, MUTED);
+            let details = std::iter::once(&item.subtitle).chain(&item.metadata);
+            for (line, detail) in details.filter(|s| !s.is_empty()).enumerate() {
+                let baseline = 177.0 + 23.0 * line as f64;
+                if baseline > h - 8.0 {
+                    break;
+                }
+                ctx.move_to(list + 24.0, baseline);
+                label(ctx, detail, text_width)?;
+            }
             ctx.restore()?;
         }
     }

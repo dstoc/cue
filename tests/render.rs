@@ -1,6 +1,9 @@
 use cairo::{Context, Format, ImageSurface};
-use cue::{palette::Palette, render};
-use std::{env, fs, path::PathBuf};
+use cue::{
+    palette::{Action, Item, LoadError, Palette},
+    render,
+};
+use std::{env, fs, path::PathBuf, time::Duration};
 
 struct Frame {
     pixels: Vec<u8>,
@@ -8,8 +11,35 @@ struct Frame {
     scale: f64,
 }
 
+fn entries(titles: impl IntoIterator<Item = String>) -> Palette {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("items");
+    let items = titles
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| Item::new(i.to_string(), title, "Items", Action::Dismiss))
+        .collect();
+    assert!(palette.finish_snapshot(ticket, Ok(items)));
+    palette
+}
+
+fn sample() -> Palette {
+    entries((1..=24).map(|i| format!("Sample {i:02}")))
+}
+
 impl Frame {
     fn draw(palette: &mut Palette, width: u32, height: u32, scale: f64, name: &str) -> Self {
+        Self::at_time(palette, width, height, scale, name, Duration::ZERO)
+    }
+
+    fn at_time(
+        palette: &mut Palette,
+        width: u32,
+        height: u32,
+        scale: f64,
+        name: &str,
+        elapsed: Duration,
+    ) -> Self {
         let mut surface = ImageSurface::create(
             Format::ARgb32,
             (f64::from(width) * scale).ceil() as i32,
@@ -19,7 +49,7 @@ impl Frame {
         let ctx = Context::new(&surface).unwrap();
         ctx.scale(scale, scale);
         palette.set_capacity(render::visible_capacity(height));
-        render::draw(&ctx, palette, width, height).unwrap();
+        render::draw(&ctx, palette, width, height, elapsed).unwrap();
         drop(ctx);
         if let Some(dir) = env::var_os("CUE_SCREENSHOT_DIR") {
             let path = PathBuf::from(dir);
@@ -46,24 +76,30 @@ impl Frame {
 #[test]
 fn split_pane_selection_and_pointer_targets_at_fractional_scale() {
     let (width, height) = (840, 464);
-    let mut palette = Palette::sample();
+    let mut palette = sample();
     for (scale, name) in [(1.0, "dark-paper"), (1.25, "dark-paper-125")] {
         let frame = Frame::draw(&mut palette, width, height, scale, name);
         assert_eq!(frame.pixel(0, 0), 0, "rounded corner should be transparent");
         assert_eq!(frame.pixel(200, 96), 0xff455740, "selected row");
         assert_eq!(frame.pixel(200, 144), 0xff242620, "second row");
         assert_eq!(frame.pixel(600, 300), 0xff20221d, "preview background");
-        assert_eq!(render::row_at(width, height, 200.0, 96.0), Some(0));
-        assert_eq!(render::row_at(width, height, 200.0, 144.0), Some(1));
+        assert_eq!(
+            render::row_at(&palette, width, height, 200.0, 96.0),
+            Some(0)
+        );
+        assert_eq!(
+            render::row_at(&palette, width, height, 200.0, 144.0),
+            Some(1)
+        );
         for (x, y) in [(200.0, 50.0), (600.0, 144.0), (200.0, 462.0)] {
-            assert_eq!(render::row_at(width, height, x, y), None);
+            assert_eq!(render::row_at(&palette, width, height, x, y), None);
         }
     }
 }
 
 #[test]
 fn long_titles_stay_inside_the_list_and_preview() {
-    let mut palette = Palette::new(vec!["An unusually long item title\0 ".repeat(12)]);
+    let mut palette = entries(["An unusually long item title\0 ".repeat(12)]);
     let frame = Frame::draw(&mut palette, 700, 300, 1.25, "long-title-125");
     // The gutter between the row label and preview must stay clear, even at glyph height.
     for y in 82..112 {
@@ -77,10 +113,10 @@ fn long_titles_stay_inside_the_list_and_preview() {
 
 #[test]
 fn narrow_field_scrolls_to_the_caret_and_gives_results_the_full_width() {
-    let mut palette = Palette::sample();
+    let mut palette = sample();
     let compact = Frame::draw(&mut palette, 360, 230, 1.0, "compact");
     assert_eq!(compact.pixel(310, 96), 0xff455740);
-    assert_eq!(render::row_at(360, 230, 310.0, 96.0), Some(0));
+    assert_eq!(render::row_at(&palette, 360, 230, 310.0, 96.0), Some(0));
     palette.insert(&"Wé".repeat(40));
     let end = Frame::draw(&mut palette, 360, 230, 1.0, "query-end");
     assert_eq!(end.pixel(338, 21), 0xffc6dea8, "visible caret at end");
@@ -89,4 +125,85 @@ fn narrow_field_scrolls_to_the_caret_and_gives_results_the_full_width() {
     let start = Frame::draw(&mut palette, 360, 230, 1.0, "query-start");
     assert_eq!(start.pixel(54, 21), 0xffc6dea8, "visible caret at start");
     assert_eq!(start.pixel(346, 32), 0xff242620);
+}
+
+#[test]
+fn loading_bar_tracks_visible_rows_and_leaves_no_hit_target() {
+    for (rows, height, name) in [
+        (0, 240, "pending-empty"),
+        (2, 240, "pending-partial"),
+        (20, 224, "pending-full"),
+    ] {
+        let mut palette = entries((0..rows).map(|i| format!("Item {i}")));
+        let pending = palette.start_snapshot("late");
+        let row_count = rows.min(render::visible_capacity(height));
+        let bar_y = 72 + 48 * row_count as u32;
+        let frame = Frame::draw(&mut palette, 440, height, 1.0, name);
+        assert_eq!(frame.pixel(24, bar_y + 1), 0xffc6dea8);
+        assert_eq!(frame.pixel(400, bar_y + 1), 0xff41443c);
+        assert_eq!(
+            render::row_at(&palette, 440, height, 24.0, f64::from(bar_y + 1)),
+            None
+        );
+        let outcome = if rows == 0 {
+            LoadError::TimedOut
+        } else {
+            LoadError::Unavailable
+        };
+        assert!(palette.finish_snapshot(pending, Err(outcome)));
+        let settled = Frame::draw(&mut palette, 440, height, 1.0, &format!("{name}-settled"));
+        assert_eq!(settled.pixel(24, bar_y + 1), 0xff242620);
+    }
+}
+
+#[test]
+fn loading_bar_reverses_and_stops_when_the_final_snapshot_arrives() {
+    let mut palette = entries(["Visible item".into()]);
+    let pending = palette.start_snapshot("late");
+    let draw = |palette: &mut Palette, ms: u64| {
+        Frame::at_time(
+            palette,
+            440,
+            240,
+            1.25,
+            &format!("loading-{ms}"),
+            Duration::from_millis(ms),
+        )
+    };
+    let halfway = draw(&mut palette, 400);
+    let far = draw(&mut palette, 800);
+    let back = draw(&mut palette, 1200);
+    assert_eq!(halfway.pixel(220, 121), 0xffc6dea8);
+    assert_eq!(far.pixel(420, 121), 0xffc6dea8);
+    assert_eq!(back.pixel(220, 121), halfway.pixel(220, 121));
+    assert_eq!(back.pixel(420, 121), 0xff41443c);
+    assert!(palette.finish_snapshot(pending, Ok(Vec::new())));
+    assert_eq!(draw(&mut palette, 1600).pixel(24, 121), 0xff242620);
+}
+
+#[test]
+fn scoped_search_shows_the_scope_and_selected_item_metadata() {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("browser");
+    let shortcut = Item::new(
+        "scope",
+        "Chrome Tabs",
+        "",
+        Action::Scope("Chrome Tabs".into()),
+    );
+    let mut tab = Item::new("reference", "Reference", "Chrome Tabs", Action::Dismiss);
+    tab.subtitle = "https://example.invalid/guide".into();
+    tab.metadata = vec!["Work profile".into()];
+    assert!(palette.finish_snapshot(ticket, Ok(vec![shortcut, tab])));
+    palette.insert("Chrome Tabs");
+    palette.activate(false);
+    assert_eq!(palette.scope_label(), Some("Chrome Tabs"));
+    let frame = Frame::draw(&mut palette, 840, 464, 1.25, "scoped-metadata-125");
+    let has_text = |left, right, top, bottom, ink| {
+        (top..bottom).any(|y| (left..right).any(|x| frame.pixel(x, y) == ink))
+    };
+    assert!(has_text(54, 145, 24, 39, 0xffc6dea8), "scope label");
+    assert!(has_text(56, 220, 100, 112, 0xfff1f0e7), "row subtitle");
+    assert!(has_text(494, 720, 164, 178, 0xffacafa2), "preview URL");
+    assert!(has_text(494, 660, 187, 201, 0xffacafa2), "preview profile");
 }

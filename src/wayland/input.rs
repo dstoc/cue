@@ -43,7 +43,7 @@ impl SeatHandler for Overlay {
                 &seat,
                 None,
                 self.handle.clone(),
-                Box::new(|app, kb, event| app.key(kb, event)),
+                Box::new(|app, kb, event| app.key(kb, event, true)),
             ) {
                 Ok(kb) => input.keyboard = Some(kb),
                 Err(e) => self.input_error = Some(e.into()),
@@ -91,7 +91,16 @@ impl SeatHandler for Overlay {
 }
 
 impl Overlay {
-    fn key(&mut self, kb: &WlKeyboard, event: KeyEvent) {
+    fn key(&mut self, kb: &WlKeyboard, event: KeyEvent, repeated: bool) {
+        if self.exit.is_some()
+            || repeated
+                && matches!(
+                    event.keysym,
+                    Keysym::Return | Keysym::KP_Enter | Keysym::Escape
+                )
+        {
+            return;
+        }
         let Some(data) = kb.data::<KeyboardData<Self, ()>>() else {
             return;
         };
@@ -100,7 +109,14 @@ impl Overlay {
         };
         let modifiers = input.modifiers;
         match event.keysym {
-            Keysym::Escape => self.exit = true,
+            Keysym::Escape => {
+                let effect = self.palette.back();
+                self.apply(effect);
+            }
+            Keysym::Return | Keysym::KP_Enter => {
+                let effect = self.palette.activate(modifiers.ctrl);
+                self.apply(effect);
+            }
             Keysym::Up => self.palette.move_selection(-1),
             Keysym::Down => self.palette.move_selection(1),
             Keysym::Left => self.palette.move_left(),
@@ -154,7 +170,7 @@ impl KeyboardHandler for Overlay {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(kb, event);
+        self.key(kb, event, false);
     }
     fn repeat_key(
         &mut self,
@@ -164,7 +180,7 @@ impl KeyboardHandler for Overlay {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(kb, event);
+        self.key(kb, event, true);
     }
     fn release_key(
         &mut self,
@@ -210,10 +226,19 @@ impl PointerHandler for Overlay {
             }
             match event.kind {
                 PointerEventKind::Motion { .. } | PointerEventKind::Press { button: 0x110, .. } => {
-                    if let Some(row) =
-                        render::row_at(width, height, event.position.0, event.position.1)
+                    if let Some(row) = render::row_at(
+                        &self.palette,
+                        width,
+                        height,
+                        event.position.0,
+                        event.position.1,
+                    ) && self.palette.select_visible(row)
                     {
-                        self.dirty |= self.palette.select_visible(row);
+                        self.dirty = true;
+                        if matches!(event.kind, PointerEventKind::Press { .. }) {
+                            let effect = self.palette.activate(false);
+                            self.apply(effect);
+                        }
                     }
                 }
                 PointerEventKind::Axis { vertical, .. } => {

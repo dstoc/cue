@@ -58,5 +58,12 @@ jobs:
           fixture="$CUE_FIXTURE"
           python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
             --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1
+      - name: Sample chromectl v1 during controlled window focus changes
+        env:
+          BROWSER: ${{ steps.browser.outputs.chrome-path }}
+        run: |
+          fixture="$CUE_FIXTURE"
+          python3 tests/chrome_handoff.py "$fixture/cue" producer/target/debug/chromectl "$BROWSER" \
+            --shared "$fixture" --desktop-container cue-desktop --specimens producer/fixtures/v1 --pairing-control
       - if: always()
         run: docker rm --force cue-desktop || true

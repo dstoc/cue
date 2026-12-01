@@ -79,6 +79,87 @@ sys.exit(result.returncode)
     path.chmod(0o755)
 
 
+def pairing_control(browser, close_browser, snapshot, stile, profiles, check_stale, outputs, on_sample=None):
+    # Window creation order labels the fixture. The tested CLI has no access to that order.
+    page = ["Duplicate"]
+    a = browser("connected", page, outputs[0])
+    wait("first connected tab", lambda: len(snapshot(starting=True)) == 1)
+    b = browser("connected", page, outputs[1], new_window=True)
+    wait("second connected window", lambda: len(snapshot(starting=True)) == 2)
+    unconnected = browser("unconnected", page, outputs[0], connected=False)
+    assert len({a, b, unconnected}) == 3
+
+    def windows():
+        rows = stile("get", "windows")
+        return {w["id"]: (w["app_id"], w["title"], w["workspace"]) for w in rows}
+
+    def labeled_windows():
+        rows = windows()
+        if len(rows) == 3 and all("Duplicate" in row[1] for row in rows.values()):
+            return rows
+    known = wait("all three windows have their duplicate title", labeled_windows)
+    assert set(known) == {a, b, unconnected}
+    assert known[a][:2] == known[b][:2], "Connected windows must have identical titles and app IDs"
+    assert known[a][2] == outputs[0]["visible_workspace"] and known[b][2] == outputs[1]["visible_workspace"]
+
+    expected_keys = {"tab_ref", "profile_id", "profile_label", "window_id", "tab_id",
+                     "title", "url", "active", "last_accessed_ms"}
+    def read():
+        rows = sorted(snapshot(), key=lambda row: row["tab_ref"])
+        assert len(rows) == 2 and all(set(row) == expected_keys for row in rows)
+        assert len({row["profile_id"] for row in rows}) == 1
+        assert len({row["window_id"] for row in rows}) == len({row["tab_ref"] for row in rows}) == 2
+        assert {row["title"] for row in rows} == {"Duplicate"}
+        assert len({row["url"] for row in rows}) == 1 and all(row["active"] is True for row in rows)
+        return rows
+
+    initial = read()
+    print("Fixture Stile windows (app ID, title, workspace):", json.dumps(known), flush=True)
+    print("v1 connected tab rows:", json.dumps(initial, sort_keys=True), flush=True)
+    print("Fixture setup uses explicit Stile focus commands. Cue is closed.", flush=True)
+    for label, window in [("A", a), ("B", b), ("A again", a), ("unconnected", unconnected)]:
+        stile("--no-warp", "focus", "--window", window)
+        def focused():
+            return (stile("get", "focused")["window"] or {}).get("id") == window
+        wait(f"Stile focus on {label}", focused)
+        # Sample twice to expose any change in recency after focus settles.
+        for sample in range(2):
+            assert focused() and not stile("get", "state")["exclusive_layer_focus"]
+            rows = read()
+            if on_sample is not None:
+                on_sample(label, window, rows)
+            assert focused() and not stile("get", "state")["exclusive_layer_focus"]
+            assert windows() == known
+            assert {profile["profile_id"] for profile in profiles()} == {initial[0]["profile_id"]}
+            changes = sorted({key for before, now in zip(initial, rows) for key in now
+                              if before[key] != now[key]})
+            assert set(changes) <= {"last_accessed_ms"}, f"v1 focus projection changed: {changes}"
+            print(f"{label} Stile ID {window}, sample {sample + 1}: active={[r['active'] for r in rows]}, "
+                  f"last_accessed_ms={[r['last_accessed_ms'] for r in rows]}, "
+                  f"changed fields from initial snapshot={changes}", flush=True)
+            if sample == 0:
+                time.sleep(0.15)
+
+    # Lifecycle control after all focus measurements. Observe disappearance before restarting.
+    close_browser("connected")
+    wait("both connected compositor windows closed", lambda: set(windows()) == {unconnected})
+    wait("the native host disconnected", lambda: not profiles())
+    reopened = browser("connected", page, outputs[1])
+    assert reopened not in known
+    def reconnected():
+        rows = snapshot(starting=True)
+        return rows if len(rows) == 1 and rows[0]["title"] == page[0] else None
+    fresh, = wait("a fresh connection for the reopened browser", reconnected)
+    assert fresh["profile_id"] != initial[0]["profile_id"]
+    assert fresh["active"] and fresh["tab_ref"] not in {r["tab_ref"] for r in initial}
+    for old in initial:
+        check_stale(old["tab_ref"])
+    after = snapshot()
+    assert len(after) == 1 and after[0]["tab_ref"] == fresh["tab_ref"] and after[0]["active"]
+    print(f"Reopened window has new Stile ID {reopened} and new connection {fresh['profile_id']}. "
+          "Both closed-connection refs returned stale_target.", flush=True)
+
+
 def test(args, root):
     root = root.resolve()
     desktop_container = args.desktop_container
@@ -164,21 +245,25 @@ def test(args, root):
         def identity(row):
             return tuple(row[field] for field in ("profile_id", "window_id", "tab_id", "tab_ref", "url"))
 
-        def tabs():
+        def snapshot(*, starting=False):
             argv, e = command([binary, "tabs", "--json"], False)
             r = subprocess.run(argv, env=e, cwd=root, capture_output=True, timeout=5)
             if r.returncode == 1 and json.loads(r.stdout).get("error", {}).get("code") == "not_connected":
-                assert initial_tabs is None, "Fixture disconnected after setup"
-                return {}
+                assert starting, "Fixture disconnected after setup"
+                return []
             r.check_returncode()
             data = json.loads(r.stdout)
             assert data["schema_version"] == 1
             if data["warnings"]:
-                assert initial_tabs is None, "Partial Chrome snapshot after setup"
-                return {}
-            rows = {row["title"].split(" / ", 1)[0]: row for row in data["tabs"]}
+                assert starting, "Partial Chrome snapshot after setup"
+                return []
+            return data["tabs"]
+
+        def tabs():
+            listing = snapshot(starting=initial_tabs is None)
+            rows = {row["title"].split(" / ", 1)[0]: row for row in listing}
             if initial_tabs is not None:
-                assert len(rows) == len(data["tabs"]) == len(initial_tabs), "Changed fixture tab count"
+                assert len(rows) == len(listing) == len(initial_tabs), "Changed fixture tab count"
                 assert rows.keys() == initial_tabs.keys(), "Changed fixture tab set"
                 assert windows() == initial_windows, "Changed Stile window set, workspace or visibility"
                 workspaces = {o["name"]: o["visible_workspace"] for o in stile("get", "outputs")}
@@ -188,24 +273,35 @@ def test(args, root):
                     assert row["active"] is expected_active[name], f"Unexpected {name} activation"
             return rows
 
-        def browser(profile, names, output):
+        browsers = {}
+        def browser(profile, names, output, *, connected=True, new_window=False):
             workspace = output["visible_workspace"]
             stile("workspace", str(workspace))
             old = {w["id"] for w in stile("get", "windows")}
             browser_env = dict(env, CHROME_USER_DATA_DIR=str(root / profile))
-            subprocess.run([binary, "install"], env=browser_env, cwd=root, check=True,
-                           capture_output=True, timeout=8)
-            browser_log = root / f"{profile}.log"
+            if connected and not new_window:
+                subprocess.run([binary, "install"], env=browser_env, cwd=root, check=True,
+                               capture_output=True, timeout=8)
+            flags = [f"--load-extension={extension}"] if connected else ["--disable-extensions"]
+            if new_window:
+                flags.append("--new-window")
+            if args.pairing_control:
+                pages = ["data:text/html," + quote(f"<title>{n}</title>") for n in names]
+            else:
+                pages = [synthetic_page(n) for n in names]
+            browser_log = root / f"{profile}-{len(old)}.log"
             proc = start(args.browser, "--ozone-platform=wayland", "--no-first-run",
                          "--no-default-browser-check", "--disable-background-networking",
                          "--disable-component-update", "--disable-sync", "--no-proxy-server",
                          "--host-resolver-rules=MAP * ~NOTFOUND", f"--user-data-dir={root / profile}",
-                         f"--load-extension={extension}", *map(synthetic_page, names),
+                         *flags, *pages,
                          additional={"CHROME_USER_DATA_DIR": str(root / profile)}, desktop=False,
                          error_log=browser_log)
+            if not new_window:
+                browsers[profile] = proc
 
             def ready():
-                if proc.poll() is not None:
+                if proc.poll() is not None and not (new_window and proc.returncode == 0):
                     diagnostic = browser_log.read_text(errors="replace")
                     sandbox = "sandbox" in diagnostic.lower() or "namespace" in diagnostic.lower()
                     raise RuntimeError(f"Chromium exited {proc.returncode} before opening a window"
@@ -214,7 +310,8 @@ def test(args, root):
                          if w["id"] not in old and w["workspace"] == workspace]
                 return found[0]["id"] if len(found) == 1 else None
             window = wait(f"{profile} Wayland window on {output['name']}", ready)
-            wait(f"{profile} native host returned its test pages", lambda: set(names) <= tabs().keys())
+            if connected and not args.pairing_control:
+                wait(f"{profile} native host returned its test pages", lambda: set(names) <= tabs().keys())
             return window
 
         marker = runtime / "display"
@@ -229,8 +326,21 @@ def test(args, root):
                           + ' }, warp = false }\n')
         start("stile", "run", "--session", "nested", "--config", config)
         source_output, target_output = wait("two River outputs", outputs)
-        initial_workspaces = {o["name"]: o["visible_workspace"] for o in (source_output, target_output)}
+        # Attach a virtual keyboard without sending a key to either browser.
         start("wtype", "-", stdin=subprocess.PIPE)
+        if args.pairing_control:
+            def profiles():
+                return json.loads(run(binary, "status", "--json", desktop=False))["profiles"]
+            def check_stale(ref):
+                # Both old refs belong to a connection that demonstrably closed.
+                r = subprocess.run([binary, "focus", ref], env=env, capture_output=True, timeout=5)
+                assert r.returncode == 1 and r.stderr == b""
+                expected = json.loads((args.specimens / "stale_target.json").read_text())
+                assert json.loads(r.stdout) == expected
+            pairing_control(browser, lambda profile: stop(browsers.pop(profile)), snapshot, stile,
+                            profiles, check_stale, (source_output, target_output))
+            return
+        initial_workspaces = {o["name"]: o["visible_workspace"] for o in (source_output, target_output)}
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
         target_window = browser("target-profile", names, target_output)
@@ -349,6 +459,8 @@ if __name__ == "__main__":
     parser.add_argument("--shared", type=Path, default=None)
     parser.add_argument("--strict-key-delivery", action="store_true",
                         help="Require the compositor to deliver keys to the newly activated tab.")
+    parser.add_argument("--pairing-control", action="store_true",
+                        help="Sample the v1 CLI at known compositor focus transitions before invoking Cue.")
     parser.add_argument("--preflight", action="store_true",
                         help="Verify the profiles, windows, native hosts and original key receiver.")
     args = parser.parse_args()

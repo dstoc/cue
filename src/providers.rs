@@ -1,5 +1,6 @@
 use std::{
     ffi::OsStr,
+    process::Output,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,26 +11,131 @@ use std::{
 
 use calloop::channel::{self, Channel};
 use cue::{
+    adapters::{Error, chrome},
     command::{CommandError, capture},
     palette::{Item, LoadError},
-    stile::Source,
+    stile,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_OUTPUT: usize = 1024 * 1024;
-
-fn stile(args: &[&str], cancelled: &AtomicBool) -> Result<Vec<u8>, LoadError> {
-    let output =
-        capture(OsStr::new("stile"), args, MAX_OUTPUT, TIMEOUT, cancelled).map_err(|error| {
-            match error {
-                CommandError::TimedOut => LoadError::TimedOut,
-                _ => LoadError::Unavailable,
-            }
-        })?;
+fn stile_command(args: &[&str], cancelled: &AtomicBool) -> Result<Vec<u8>, LoadError> {
+    let output = capture(
+        OsStr::new("stile"),
+        args,
+        1024 * 1024,
+        Duration::from_secs(2),
+        cancelled,
+    )
+    .map_err(|error| match error {
+        CommandError::TimedOut => LoadError::TimedOut,
+        _ => LoadError::Unavailable,
+    })?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
         Err(LoadError::Unavailable)
+    }
+}
+
+fn chromectl(args: &[&str], limit: usize, cancelled: &AtomicBool) -> Result<Output, Error> {
+    // chromectl has a two-second budget shared by all profiles. Allow time for CLI startup and output.
+    capture(
+        OsStr::new("chromectl"),
+        args,
+        limit,
+        Duration::from_secs(3),
+        cancelled,
+    )
+    .map_err(|error| match error {
+        CommandError::TimedOut => Error::TimedOut,
+        CommandError::TooLarge => Error::InvalidResponse,
+        CommandError::Unavailable | CommandError::Cancelled => Error::Unavailable,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Stile(stile::Source),
+    Chrome,
+}
+
+pub struct Snapshot {
+    pub rows: Result<Vec<Item>, LoadError>,
+    pub notice: Option<&'static str>,
+}
+
+impl Source {
+    pub const ALL: [Self; 3] = [
+        Self::Stile(stile::Source::Windows),
+        Self::Stile(stile::Source::Workspaces),
+        Self::Chrome,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Stile(source) => source.provider(),
+            Self::Chrome => "chrome",
+        }
+    }
+
+    fn load(self, cancel: &AtomicBool) -> Snapshot {
+        match self {
+            Self::Stile(source) => Snapshot {
+                rows: source.load(|args| stile_command(args, cancel)),
+                notice: None,
+            },
+            Self::Chrome => {
+                // A snapshot can contain several profiles of up to 8 MiB each.
+                let tabs = chromectl(&chrome::LIST_ARGS, 32 * 1024 * 1024, cancel)
+                    .and_then(|out| chrome::tabs(out.status.code(), &out.stdout));
+                match tabs {
+                    Ok(tabs) => {
+                        let notice = tabs.notice();
+                        Snapshot {
+                            rows: Ok(tabs.items),
+                            notice,
+                        }
+                    }
+                    Err(error) => Snapshot {
+                        rows: Err(if error == Error::TimedOut {
+                            LoadError::TimedOut
+                        } else {
+                            LoadError::Unavailable
+                        }),
+                        notice: Some(error.message()),
+                    },
+                }
+            }
+        }
+    }
+
+    pub fn unavailable(self) -> Snapshot {
+        Snapshot {
+            rows: Err(LoadError::Unavailable),
+            notice: match self {
+                Self::Stile(_) => None,
+                Self::Chrome => Some(Error::Unavailable.message()),
+            },
+        }
+    }
+
+    fn activate(self, id: &str) -> Result<Option<&'static str>, &'static str> {
+        let cancelled = AtomicBool::new(false);
+        match self {
+            Self::Stile(source) => source
+                .activate(id, |args| stile_command(args, &cancelled))
+                .map(|()| None)
+                .map_err(|why| match why {
+                    LoadError::TimedOut => "Stile timed out while switching targets",
+                    LoadError::Unavailable => "Stile could not switch to the selected target",
+                }),
+            Self::Chrome => {
+                let args = chrome::focus_args(id).map_err(chrome::focus_error)?;
+                let out = chromectl(&args, 64 * 1024, &cancelled).map_err(chrome::focus_error)?;
+                chrome::focus(out.status.code(), &out.stdout)
+                    .map(|outcome| outcome.notice())
+                    .map_err(chrome::focus_error)
+            }
+        }
     }
 }
 
@@ -40,15 +146,14 @@ pub struct Queries {
 }
 
 impl Queries {
-    pub fn start(&mut self, source: Source) -> Channel<Result<Vec<Item>, LoadError>> {
+    pub fn start(&mut self, source: Source) -> Channel<Snapshot> {
         let (tx, rx) = channel::channel();
         let cancel = self.cancelled.clone();
         // If the worker cannot start, its closed channel marks this source unavailable.
         if let Ok(worker) = thread::Builder::new()
-            .name(format!("cue-{}", source.provider()))
+            .name(format!("cue-{}", source.id()))
             .spawn(move || {
-                let items = source.load(|args| stile(args, &cancel));
-                let _ = tx.send(items);
+                let _ = tx.send(source.load(&cancel));
             })
         {
             self.workers.push(worker);
@@ -66,11 +171,14 @@ impl Drop for Queries {
     }
 }
 
-pub fn activate(provider: &str, id: &str, action: &str) -> Result<(), LoadError> {
-    let source = [Source::Windows, Source::Workspaces]
+pub fn activate(
+    provider: &str,
+    id: &str,
+    action: &str,
+) -> Result<Option<&'static str>, &'static str> {
+    Source::ALL
         .into_iter()
-        .find(|source| source.provider() == provider && action == "focus")
-        .ok_or(LoadError::Unavailable)?;
-    let cancelled = AtomicBool::new(false);
-    source.activate(id, |args| stile(args, &cancelled))
+        .find(|source| source.id() == provider && action == "focus")
+        .ok_or("unknown action")?
+        .activate(id)
 }

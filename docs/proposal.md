@@ -32,7 +32,7 @@ Use the rounded, wide split-pane layout of the Paper mock with a matte dark pale
 - Responsive layout based on available screen space.
 - Minimal visual clutter.
 
-Cue opens as an overlay on the monitor that has keyboard focus, even when the pointer is on another monitor. It takes keyboard focus immediately. On dismissal or after a successful terminal action, it closes and returns focus to the previously focused window if it still exists. If the action intentionally focuses another window or tab, leave focus on that destination.
+Cue opens as an overlay on the monitor that has keyboard focus, even when the pointer is on another monitor. It takes keyboard focus immediately. On dismissal or after a successful terminal action, it closes and returns focus to the previously focused window if it still exists. When the user chooses a window, workspace or Chrome tab, release Cue's exclusive focus before the action. Let the destination and compositor handle keyboard focus.
 
 Cue has no keyboard-hint footer. While any provider for the current search is still loading, show a thin indeterminate bar immediately below the last visible result in the list. The bar moves back and forth; it is not a selectable row and never blocks typing or navigation. Remove it once providers finish, fail, or time out.
 
@@ -121,7 +121,9 @@ Stile is a built-in provider. Load its windows and workspaces asynchronously. Bo
 
 Enter on a window switches to its workspace and focuses the window, including across monitors. Enter on a workspace switches to that workspace. For either action, release Cue’s keyboard focus before asking Stile to switch, and do not restore focus to the old window afterward. Escape without running an action still restores the previous focus.
 
-Stile targets Chrome windows, not individual tabs. Use chromectl to activate a specific tab. Verify window and workspace switching across two monitors by checking which window receives keyboard input after Cue closes.
+Verify Stile window and workspace switching across two monitors by checking which window receives keyboard input after Cue closes.
+
+For a Chrome tab, pass its exact reference to chromectl. Chrome activates the tab and requests focus for the window that contains it. Treat window focus as best effort. On River 0.5.2 with Stile v0.1.1, the previously focused window can still receive keys even after Chrome acknowledges the request. Verify tab activation and the window request separately, and record which page receives keyboard input on the two-output fixture.
 
 ### Clipboard history
 

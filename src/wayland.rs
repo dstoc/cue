@@ -1,0 +1,255 @@
+mod input;
+mod scale;
+
+use std::{collections::HashMap, error::Error};
+
+use cairo::{Context, Format, ImageSurface};
+use calloop::{EventLoop, LoopHandle};
+use calloop_wayland_source::WaylandSource;
+use cue::{palette::Palette, render};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, SurfaceData},
+    delegate_dispatch2, delegate_registry,
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::SeatState,
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use wayland_client::{
+    Connection, Proxy, QueueHandle,
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+};
+
+use input::SeatInput;
+use scale::Scale;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const PANEL_WIDTH: u32 = 840;
+const PANEL_HEIGHT: u32 = 464;
+
+pub fn run() -> Result<()> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("connect to Wayland: {e}"))?;
+    let (globals, queue) = registry_queue_init(&conn)?;
+    let qh = queue.handle();
+    let mut events = EventLoop::try_new()?;
+    let compositor = CompositorState::bind(&globals, &qh)?;
+    let shell = LayerShell::bind(&globals, &qh).map_err(|e| format!("bind layer shell: {e}"))?;
+    let shm = Shm::bind(&globals, &qh)?;
+    let pool = SlotPool::new(4096, &shm)?;
+    let surface = compositor.create_surface(&qh);
+    let scale = Scale::bind(&globals, &qh, &surface);
+
+    // Stile assigns an untargeted layer to the keyboard-focused output.
+    let layer = shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("cue"), None);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.set_exclusive_zone(0);
+    request_available_size(&layer);
+
+    let mut overlay = Overlay {
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &qh),
+        seats: SeatState::new(&globals, &qh),
+        input: HashMap::new(),
+        handle: events.handle(),
+        shm,
+        pool,
+        layer,
+        scale,
+        palette: Palette::sample(),
+        size: None,
+        dirty: true,
+        awaiting_frame: false,
+        exit: false,
+        input_error: None,
+    };
+    WaylandSource::new(conn.clone(), queue)
+        .insert(events.handle())
+        .map_err(|e| e.error)?;
+
+    while !overlay.exit {
+        events.dispatch(None, &mut overlay)?;
+        if let Some(error) = overlay.input_error.take() {
+            return Err(error);
+        }
+        if !overlay.exit
+            && overlay.dirty
+            && !overlay.awaiting_frame
+            && let Some((width, height)) = overlay.size
+        {
+            overlay.draw(&qh, width, height)?;
+        }
+    }
+    // Destroy the exclusive layer before a caller requests a new focus destination.
+    drop(overlay);
+    conn.roundtrip()?;
+    Ok(())
+}
+
+// Measure the usable area before attaching the first buffer, including on small outputs.
+fn request_available_size(layer: &LayerSurface) {
+    layer.set_anchor(Anchor::all());
+    layer.set_size(0, 0);
+    layer.commit();
+}
+
+struct Overlay {
+    registry: RegistryState,
+    outputs: OutputState,
+    seats: SeatState,
+    input: HashMap<WlSeat, SeatInput>,
+    handle: LoopHandle<'static, Self>,
+    shm: Shm,
+    pool: SlotPool,
+    scale: Scale,
+    layer: LayerSurface,
+    palette: Palette,
+    size: Option<(u32, u32)>,
+    dirty: bool,
+    awaiting_frame: bool,
+    exit: bool,
+    input_error: Option<Box<dyn Error>>,
+}
+
+impl Overlay {
+    fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
+        let surface = self.layer.wl_surface();
+        let (px_width, px_height) = self.scale.configure(surface, width, height)?;
+        let mut image = ImageSurface::create(Format::ARgb32, px_width, px_height)?;
+        let context = Context::new(&image)?;
+        context.scale(
+            f64::from(px_width) / f64::from(width),
+            f64::from(px_height) / f64::from(height),
+        );
+        render::draw(&context, &self.palette, width, height)?;
+        drop(context);
+        let (buffer, canvas) = self.pool.create_buffer(
+            px_width,
+            px_height,
+            image.stride(),
+            wl_shm::Format::Argb8888,
+        )?;
+        let pixels = image.data()?;
+        canvas[..pixels.len()].copy_from_slice(&pixels);
+        buffer.attach_to(surface)?;
+        surface.damage(0, 0, width as i32, height as i32);
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        self.layer.commit();
+        self.dirty = false;
+        self.awaiting_frame = true;
+        Ok(())
+    }
+}
+
+impl LayerShellHandler for Overlay {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let fit = |available: u32, preferred| {
+            if available == 0 {
+                preferred
+            } else {
+                available.min(preferred)
+            }
+        };
+        let width = fit(configure.new_size.0, PANEL_WIDTH);
+        let height = fit(configure.new_size.1, PANEL_HEIGHT);
+        // River positions a layer from its requested geometry, independently of the buffer.
+        self.layer.set_anchor(Anchor::empty());
+        self.layer.set_size(width, height);
+        self.size = Some((width, height));
+        self.palette.set_capacity(render::visible_capacity(height));
+        self.dirty = true;
+    }
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.exit = true;
+    }
+}
+
+impl CompositorHandler for Overlay {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        factor: i32,
+    ) {
+        self.scale.integer = factor.max(1);
+        self.dirty = true;
+    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
+        self.awaiting_frame = false;
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for Overlay {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        let surface = self.layer.wl_surface();
+        if surface
+            .data::<SurfaceData<()>>()
+            .is_some_and(|data| data.outputs().any(|o| o == output))
+        {
+            request_available_size(&self.layer);
+        }
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+impl ShmHandler for Overlay {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+impl ProvidesRegistryState for Overlay {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+delegate_registry!(Overlay);
+delegate_dispatch2!(Overlay);

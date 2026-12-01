@@ -5,3 +5,11 @@ edition = "2024"
 description = "A keyboard-first command palette for Wayland"
 license = "MIT"
 publish = false
+
+[dependencies]
+cairo-rs = { version = "0.22", default-features = false, features = ["png"] }
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+smithay-client-toolkit = "0.21"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }

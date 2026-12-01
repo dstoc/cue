@@ -272,6 +272,10 @@ def test(args, root):
             from chrome_recent import exercise
             exercise(args, root, binary, runtime, evidence, exit_file, children, run, stile)
             return
+        if args.case == "dimensions":
+            from chrome_dimensions import exercise
+            exercise(binary, browser, run, stile, source_output, target_output)
+            return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
         target_window = browser("target-profile", names, target_output)
@@ -561,7 +565,7 @@ if __name__ == "__main__":
     parser.add_argument("--desktop-container",
                         help="Run River, Stile and Cue here. Bind --shared at the same path.")
     parser.add_argument("--shared", type=Path, default=None)
-    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected"),
+    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected", "dimensions"),
                         default="cross")
     parser.add_argument("--recent-sessions", type=Path,
                         help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")

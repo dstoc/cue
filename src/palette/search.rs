@@ -13,7 +13,7 @@ impl Palette {
             let mut rows = Vec::new();
             'suggestions: for index in 0..SUGGESTIONS {
                 for (&provider, snapshot) in &self.sources {
-                    if index < snapshot.items.len() {
+                    if index < snapshot.suggestions().len() {
                         rows.push(Row::Result(provider, index));
                         if rows.len() == SUGGESTIONS {
                             break 'suggestions;
@@ -29,7 +29,7 @@ impl Palette {
                     .iter()
                     .any(|&row| self.identity(row) == (key.provider, key.id.as_str()))
                 && let Some(index) = self.sources[key.provider]
-                    .items
+                    .suggestions()
                     .iter()
                     .position(|i| i.id == key.id)
             {
@@ -52,7 +52,7 @@ impl Palette {
             }
             scope => {
                 for (&provider, snapshot) in &self.sources {
-                    for (index, item) in snapshot.items.iter().enumerate() {
+                    for (index, item) in snapshot.rows(scope).iter().enumerate() {
                         if scope.includes(provider, &item.scope) {
                             consider(Row::Result(provider, index), item);
                         }

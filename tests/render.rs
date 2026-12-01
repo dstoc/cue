@@ -248,3 +248,26 @@ fn compact_and_wide_headers_show_partial_results_without_covering_rows() {
         assert_eq!(render::row_at(&palette, width, 224, 24.0, 53.0), None);
     }
 }
+
+#[test]
+fn compact_restore_error_replaces_the_background_notice_and_preserves_rows() {
+    let mut palette = entries(["First label".into(), "Second label".into()]);
+    let tabs = palette.start_snapshot("chrome");
+    palette.finish_snapshot_with_notice(
+        tabs,
+        Err(LoadError::Unavailable),
+        Some("Chrome is unavailable."),
+    );
+    palette.insert("label");
+    palette.move_selection(1);
+    let before = Frame::draw(&mut palette, 320, 224, 1.0, "compact-clipboard-before");
+    palette.report_action_error("Richclip could not restore this item.");
+    let failed = Frame::draw(&mut palette, 320, 224, 1.0, "compact-clipboard-error");
+    let body = 64 * failed.stride;
+    assert_ne!(before.pixels[..body], failed.pixels[..body]);
+    assert_eq!(before.pixels[body..], failed.pixels[body..]);
+    let tabs = palette.start_snapshot("chrome");
+    palette.finish_snapshot(tabs, Ok(Vec::new()));
+    let single_notice = Frame::draw(&mut palette, 320, 224, 1.0, "compact-clipboard-error-alone");
+    assert_eq!(failed.pixels, single_notice.pixels);
+}

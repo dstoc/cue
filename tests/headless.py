@@ -4,6 +4,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -51,6 +52,15 @@ def test(cue, runtime):
     commands = runtime / "bin"
     commands.mkdir()
     (commands / "chromectl").symlink_to(Path(__file__).with_name("fake_chromectl.py").resolve())
+    richclip = commands / "richclip"
+    fake_richclip = Path(__file__).with_name("fake_richclip.py").resolve()
+    richclip.symlink_to(fake_richclip)
+    for name in ("stile", "python3"):
+        (commands / name).symlink_to(shutil.which(name))
+    clip_replies = runtime / "richclip-replies"
+    clip_replies.write_text("empty ok")
+    clip_calls = runtime / "richclip-calls"
+    clip_calls.touch()
     env["PATH"] = str(commands) + os.pathsep + env["PATH"]
     replies = runtime / "chrome-replies"
     replies.write_text("tabs focus")
@@ -60,7 +70,7 @@ def test(cue, runtime):
     display = None
 
     def start(*args, **kwargs):
-        child = subprocess.Popen(args, env=env, start_new_session=True, **kwargs)
+        child = subprocess.Popen(args, env=kwargs.pop("env", env), start_new_session=True, **kwargs)
         children.append(child)
         return child
 
@@ -346,6 +356,145 @@ def test(cue, runtime):
         print(f"Oversized Chrome list: one call; writer reaped {elapsed:.3f}s after crossing 32 MiB; "
               "Stile delivered the next key.", flush=True)
 
+    def clipboard(output, receiver_log):
+        entries = json.loads((Path(__file__).parent / "fixtures" / "richclip-list.json").read_bytes())
+        label = entries[0]["label"]
+        assert label == entries[1]["label"] and entries[0]["id"] != entries[1]["id"]
+        list_args = ["list", "--json", "--limit", "50"]
+        gate = runtime / "richclip-continue"
+        pid = runtime / "richclip-pid"
+        # Only allow the known Stile CLI, Python, and our two fakes in Cue's PATH.
+        # Removing the fake cannot fall through to a real clipboard executable.
+        isolated = {**env, "PATH": str(commands)}
+        replies.write_text("tabs focus")
+        rect = next(o["usable_rect"] for o in stile("get", "outputs") if o["name"] == output)
+        x = rect["x"] + (rect["width"] - 840) // 2
+        y = rect["y"] + (rect["height"] - 464) // 2
+
+        def ink(region, color):
+            # Inspect only the fixed warning band or the row's left selection inset.
+            # Neither region contains clipboard labels. Keep all pixels in memory.
+            dx, dy, width, height = region
+            geometry = f"{x + dx},{y + dy} {width}x{height}"
+            with Image.open(BytesIO(run("grim", "-s", "1", "-g", geometry, "-t", "ppm", "-"))) as image:
+                return color_bounds(image.convert("RGB"), color)
+
+        def launch(mode):
+            clip_replies.write_text(mode)
+            gate.unlink(missing_ok=True)
+            pid.unlink(missing_ok=True)
+            offset = clip_calls.stat().st_size
+            proc = start(cue, env=isolated, stderr=subprocess.PIPE)
+            eventually("exclusive keyboard focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+            return proc, offset
+
+        def seen(offset):
+            return [json.loads(line) for line in clip_calls.read_bytes()[offset:].splitlines()]
+
+        def done(proc):
+            _, stderr = proc.communicate(timeout=5)
+            assert proc.returncode == 0 and not stderr, (proc.returncode, stderr)
+            assert not stile("get", "state")["exclusive_layer_focus"]
+
+        def first_selected():
+            return ink((12, 91, 5, 3), "#455740")
+
+        def warning():
+            return ink((19, 44, 240, 13), "#e5c693")
+
+        def search(query):
+            # Observe a transition from no matches to a selected result. Otherwise
+            # a prior frame could look ready while an independent source is pending.
+            run("wtype", "~")
+            eventually("no selected row for ~", lambda: not first_selected())
+            run("wtype", "-k", "BackSpace", query)
+            eventually("selected " + query, first_selected)
+
+        proc, offset = launch("ok hold")
+        eventually("one bounded history list", lambda: seen(offset) == [list_args])
+        search(label)
+        run("wtype", "-k", "Return")
+        restore = ["restore", entries[0]["id"]]
+        eventually("restore is in flight", lambda: seen(offset) == [list_args, restore] and pid.exists())
+        run("wtype", "-k", "Return")
+        assert proc.poll() is None and stile("get", "state")["exclusive_layer_focus"]
+        receiver_offset = receiver_log.stat().st_size
+        gate.touch()
+        done(proc)
+        assert seen(offset) == [list_args, restore]
+        run("wtype", "i")
+        eventually("receiver accepts ordinary typing after restore", lambda:
+                   b"utf8: 'i'" in receiver_log.read_bytes()[receiver_offset:])
+        key_events = receiver_log.read_bytes()[receiver_offset:]
+        pressed = set(re.findall(rb"\(pressed\)\n\s+sym: (\S+)", key_events))
+        assert pressed == {b"i"}, f"unexpected post-restore keysyms: {pressed}"
+
+        for failure in ("stale", "missing"):
+            proc, offset = launch("ok stale")
+            search("Clipboard History")
+            run("wtype", "-k", "Return", label, "-k", "Down")
+            eventually("second scoped item with same label", lambda: ink((12, 139, 5, 3), "#455740"))
+            if failure == "missing":
+                richclip.unlink()
+            run("wtype", "-k", "Return")
+            eventually(f"safe in-palette {failure} restore error", warning)
+            assert proc.poll() is None and stile("get", "state")["exclusive_layer_focus"]
+            failed = [] if failure == "missing" else [["restore", entries[1]["id"]]]
+            assert seen(offset) == [list_args, *failed]
+            if failure == "missing":
+                richclip.symlink_to(fake_richclip)
+            clip_replies.write_text("ok ok")
+            # Editing and retrying must retain the second item's UUID.
+            run("wtype", "-k", "BackSpace", "-k", "Return")
+            done(proc)
+            assert seen(offset) == [list_args, *failed, ["restore", entries[1]["id"]]]
+
+        # Back out of a scoped restore while the child is still blocked. A later
+        # reply to that request must not dismiss Cue or run another action.
+        proc, offset = launch("ok hold")
+        search("Clipboard History")
+        run("wtype", "-k", "Return", label, "-k", "Return")
+        eventually("scoped restore is pending", lambda: pid.exists())
+        child_pid = int(pid.read_text())
+        run("wtype", "-k", "Escape")
+
+        def reaped():
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        eventually("Escape reaped the restore child", reaped)
+        assert proc.poll() is None
+        gate.touch()
+        chrome_offset = calls.stat().st_size
+        run("wtype", *(["-k", "BackSpace"] * len("Clipboard History")), "Reference", "-k", "Return")
+        done(proc)
+        assert seen(offset) == [list_args, restore]
+        assert json.loads(calls.read_bytes()[chrome_offset:])["args"][0] == "focus"
+
+        proc, offset = launch("hold ok")
+        eventually("history list is held", lambda: pid.exists())
+        search("Reference")
+        os.kill(int(pid.read_text()), 0)
+        chrome_offset = calls.stat().st_size
+        run("wtype", "-k", "Return")
+        done(proc)
+        assert seen(offset) == [list_args]
+        assert json.loads(calls.read_bytes()[chrome_offset:])["args"][0] == "focus"
+
+        richclip.unlink()
+        proc, offset = launch("ok ok")
+        eventually("safe missing-provider warning", warning)
+        search("Windows")
+        run("wtype", "-k", "Return")
+        search("Workspace 2")
+        run("wtype", "-k", "Return")
+        done(proc)
+        assert seen(offset) == []
+        print("Synthetic Richclip: global and scoped restore, duplicate Enter, retained query after "
+              "stale or missing restore, and independent provider progress passed.", flush=True)
+
     try:
         start("river", "-no-xwayland", "-c",
               'echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/display"')
@@ -405,6 +554,8 @@ def test(cue, runtime):
         switch(hidden_dest, second, "Workspaces", "m")
         chrome(other)
         chrome_overflow(second, hidden_dest)
+        stile("--no-warp", "focus", "--window", neighbor)
+        clipboard(other, peer_log)
     finally:
         if display is not None:
             display.disconnect()

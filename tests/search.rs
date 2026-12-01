@@ -88,6 +88,49 @@ fn notices_follow_the_accepted_snapshot_and_current_provider_scope() {
 }
 
 #[test]
+fn action_failure_preserves_the_target_until_the_user_moves_edits_or_retries() {
+    const FAILED: &str = "Richclip could not restore this item.";
+    const BACKGROUND: &str = "Some Chrome profiles are unavailable.";
+    let mut palette = Palette::empty();
+    let clips = palette.start_snapshot("clipboard");
+    palette.finish_snapshot(
+        clips,
+        Ok(["First", "Second"]
+            .map(|name| {
+                Item::new(
+                    name,
+                    format!("Clip {name}"),
+                    "Clipboard History",
+                    Action::Run("restore".into()),
+                )
+            })
+            .into()),
+    );
+    palette.set_capacity(2);
+    palette.insert("clip");
+    palette.move_selection(1);
+    palette.report_action_error(FAILED);
+    let tabs = palette.start_snapshot("chrome");
+    palette.finish_snapshot_with_notice(tabs, Err(LoadError::Unavailable), Some(BACKGROUND));
+    palette.select_visible(1); // A pointer still over the selected row does not dismiss the error.
+    assert_eq!(palette.selected_title(), Some("Clip Second"));
+    assert_eq!(palette.query(), "clip");
+    assert_eq!(palette.notices().collect::<Vec<_>>(), [FAILED]);
+    assert_eq!(
+        palette.activate(false),
+        run("clipboard", "Second", "restore")
+    );
+    assert_eq!(palette.notices().next(), Some(BACKGROUND));
+    palette.report_action_error(FAILED);
+    palette.move_selection(-1);
+    assert_eq!(palette.notices().next(), Some(BACKGROUND));
+    palette.report_action_error(FAILED);
+    palette.insert(" first");
+    assert_eq!(palette.notices().next(), Some(BACKGROUND));
+    assert_eq!(palette.selected_title(), Some("Clip First"));
+}
+
+#[test]
 fn ranking_compares_title_subtitle_and_metadata_and_breaks_ties_deterministically() {
     let mut palette = Palette::empty();
     let ticket = palette.start_snapshot("chrome");

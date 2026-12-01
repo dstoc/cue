@@ -24,6 +24,9 @@ pub fn capture(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Output, CommandError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(CommandError::Cancelled);
+    }
     let deadline = Instant::now() + timeout;
     let (mut reader, writer) = UnixStream::pair().map_err(|_| CommandError::Unavailable)?;
     let mut child = Command::new(program)

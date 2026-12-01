@@ -1,7 +1,8 @@
 pub mod chrome;
+pub mod richclip;
 
 /// Only fixed error categories cross from the child process into Cue.
-/// Child output can contain tab titles and URLs.
+/// Child output can contain tab titles, URLs, and clipboard contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     NotConnected,

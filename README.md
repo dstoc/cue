@@ -4,7 +4,9 @@ Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-fo
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
-Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. Cue passes the selected tab's opaque reference to `chromectl focus`. A browser acknowledgement reports its window focus request. River and Stile control subsequent key delivery. See the [supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md).
+Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. On Enter, Cue releases the keyboard and passes the selected tab's opaque reference to `chromectl focus`. Chrome activates that tab and attempts to focus its containing window. The CLI reports tab activation and acknowledgement of the window request separately. [Supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/7d771aca63f196562ada50d65b04f11ce2ae54d7/docs/cli-v1.md)
+
+**Known issue on River 0.5.2 with Stile v0.1.1.** When you select a Chrome tab on another output, the tab can become active while the previous window still receives your typing. Check which window has keyboard focus before typing.
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)
@@ -16,3 +18,5 @@ Chrome support uses `chromectl tabs --json` once per invocation. Cue filters tha
 Install Rustup, pkg-config, and the development files for Cairo and xkbcommon. The repository pins the Rust toolchain. Run `scripts/all-checks.sh` for formatting, Clippy, renderer and input checks. These checks run without a desktop session. Set `CUE_SCREENSHOT_DIR=target/screenshots` to save the synthetic renderer cases as PNGs.
 
 Set `CUE_TEST_RIVER=1` to run the two-output River fixture as well. The [CI workflow](.github/workflows/ci.yml) lists its packages and pins the Stile binary.
+
+The [Chrome handoff workflow](.github/workflows/chrome-handoff.yml) runs a separate test with two disposable browser profiles on two River outputs. It verifies that Cue releases the keyboard before requesting the exact tab and window, checks the other tabs, and reports which page receives a test key sequence. To require delivery to the selected page, add `--strict-key-delivery` to the workflow's `python3 tests/chrome_handoff.py` command. That diagnostic fails when the previous window keeps keyboard focus.

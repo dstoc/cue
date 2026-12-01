@@ -44,13 +44,14 @@ jobs:
               https://github.com/dstoc/stile/releases/download/v0.1.1/stile-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
             echo "f69b63c0e0b816ff264e163eaccfe167744a94fb3dbe116835d7813ff77d766f  /tmp/stile.tar.gz" | sha256sum -c
             tar xzf /tmp/stile.tar.gz -C /usr/local/bin stile
+            river -version
             git config --global --add safe.directory /src
             cd /src
             rustup toolchain install
             CARGO_TARGET_DIR=/tmp/target cargo build --locked --bin cue
           '
           docker cp cue-desktop:/tmp/target/debug/cue "$fixture/cue"
-      - name: Select a background tab and type into its page
+      - name: Activate a background tab and observe which page receives keys
         env:
           BROWSER: ${{ steps.browser.outputs.chrome-path }}
         run: |

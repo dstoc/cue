@@ -79,6 +79,7 @@ pub fn run() -> Result<Effect> {
         exit: None,
         input_error: None,
         restore: None,
+        thumbnail: Thumbnail::default(),
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -109,6 +110,7 @@ pub fn run() -> Result<Effect> {
         if let Some(effect) = overlay.exit.take() {
             break effect;
         }
+        overlay.update_thumbnail();
         if overlay.dirty
             && !overlay.awaiting_frame
             && let Some((width, height)) = overlay.size
@@ -148,9 +150,65 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
+    thumbnail: Thumbnail,
+}
+
+#[derive(Default)]
+struct Thumbnail {
+    selected: Option<String>,
+    image: Option<ImageSurface>,
+    pending: bool,
+    worker: Option<Jobs>,
 }
 
 impl Overlay {
+    fn update_thumbnail(&mut self) {
+        let target = self
+            .size
+            .filter(|&(w, h)| render::has_thumbnail_space(w, h))
+            .and_then(|_| self.palette.selected_result())
+            .filter(|(source, _)| *source == CLIPBOARD)
+            .and_then(|(_, item)| richclip::thumbnail::target(item));
+        if self.thumbnail.selected.as_deref() != target {
+            self.thumbnail.selected = target.map(str::to_owned);
+            self.thumbnail.image = None;
+            self.thumbnail.pending = target.is_some();
+            self.dirty = true;
+            if let Some(job) = &self.thumbnail.worker {
+                // Reap off the input path. The latest selection starts after this worker closes.
+                job.cancel();
+            }
+        }
+        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
+            return;
+        }
+        self.thumbnail.pending = false;
+        let Some(id) = self.thumbnail.selected.clone() else {
+            return;
+        };
+        let mut job = Jobs::default();
+        let reply = job.thumbnail(id.clone());
+        if self
+            .handle
+            .insert_source(reply, move |event, _, overlay| match event {
+                channel::Event::Msg(image) => {
+                    if !overlay.thumbnail.pending
+                        && overlay.thumbnail.selected.as_ref() == Some(&id)
+                    {
+                        overlay.thumbnail.image = image.map(|image| image.into_inner());
+                        overlay.dirty = true;
+                    }
+                }
+                channel::Event::Closed => {
+                    overlay.thumbnail.worker.take();
+                }
+            })
+            .is_ok()
+        {
+            self.thumbnail.worker = Some(job);
+        }
+    }
+
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Stay => {}
@@ -219,12 +277,13 @@ impl Overlay {
             f64::from(px_width) / f64::from(width),
             f64::from(px_height) / f64::from(height),
         );
-        render::draw(
+        render::draw_with_thumbnail(
             &context,
             &self.palette,
             width,
             height,
             self.opened.elapsed(),
+            self.thumbnail.image.as_ref(),
         )?;
         drop(context);
         let (buffer, canvas) = self.pool.create_buffer(

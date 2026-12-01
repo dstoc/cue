@@ -322,6 +322,14 @@ impl Palette {
             .map(|&row| self.row(row))
     }
 
+    /// A provider result, excluding entries in a secondary action menu.
+    pub fn selected_result(&self) -> Option<(&'static str, &Item)> {
+        let &Row::Result(provider, index) = self.matches.get(self.frame.selected)? else {
+            return None;
+        };
+        Some((provider, &self.sources[provider].items[index]))
+    }
+
     pub fn selected_title(&self) -> Option<&str> {
         self.selected_item().map(|item| item.title.as_str())
     }

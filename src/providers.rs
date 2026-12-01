@@ -204,6 +204,27 @@ impl Jobs {
         })
     }
 
+    pub fn thumbnail(&mut self, id: String) -> Channel<Option<cairo::ImageSurfaceDataOwned>> {
+        self.spawn("thumbnail", move |cancel| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let cache = richclip::thumbnail::cache_root()?;
+            let reply = richclip_command(&["thumbnail", &id], 4096, cancel).ok()?;
+            if !reply.status.success()
+                || cancel.load(Ordering::Relaxed)
+                || std::time::Instant::now() >= deadline
+            {
+                return None;
+            }
+            let image = richclip::thumbnail::read(&cache, &id, &reply.stdout)?;
+            (!cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline)
+                .then_some(image)
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
     fn spawn<T: Send + 'static>(
         &mut self,
         name: &str,
@@ -226,7 +247,7 @@ impl Jobs {
 
 impl Drop for Jobs {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancel();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }

@@ -1,5 +1,5 @@
 use crate::palette::{Action, Icon, Item, Palette};
-use cairo::{Context, FontSlant, FontWeight, LineCap, Operator};
+use cairo::{Context, FontSlant, FontWeight, ImageSurface, LineCap, Operator};
 use std::{
     borrow::Cow,
     f64::consts::{FRAC_PI_2, PI, TAU},
@@ -28,6 +28,11 @@ fn list_width(width: u32) -> f64 {
     } else {
         (f64::from(width) * 0.56).round()
     }
+}
+
+/// A selection needs a detail pane and room below its first metadata line.
+pub fn has_thumbnail_space(width: u32, height: u32) -> bool {
+    list_width(width) < f64::from(width) && height >= 240
 }
 
 /// Returns the offset of a displayed result. Unused space and the loading bar have no target.
@@ -281,6 +286,17 @@ pub fn draw(
     height: u32,
     elapsed: Duration,
 ) -> Result<(), cairo::Error> {
+    draw_with_thumbnail(ctx, palette, width, height, elapsed, None)
+}
+
+pub fn draw_with_thumbnail(
+    ctx: &Context,
+    palette: &Palette,
+    width: u32,
+    height: u32,
+    elapsed: Duration,
+    thumbnail: Option<&ImageSurface>,
+) -> Result<(), cairo::Error> {
     ctx.save()?;
     ctx.set_operator(Operator::Clear);
     ctx.paint()?;
@@ -332,13 +348,33 @@ pub fn draw(
             let details = std::iter::once(&item.subtitle)
                 .chain(&item.metadata)
                 .chain(&item.preview_details);
+            let thumbnail = thumbnail.filter(|_| has_thumbnail_space(width, height));
+            let last_baseline = if thumbnail.is_some() {
+                h - 63.0
+            } else {
+                h - 8.0
+            };
+            let mut image_top = 169.0;
             for (line, detail) in details.filter(|s| !s.is_empty()).enumerate() {
                 let baseline = 177.0 + 23.0 * line as f64;
-                if baseline > h - 8.0 {
+                if baseline > last_baseline {
                     break;
                 }
                 ctx.move_to(list + 24.0, baseline);
                 label(ctx, detail, text_width)?;
+                image_top = baseline + 15.0;
+            }
+            if let Some(image) = thumbnail {
+                let width = f64::from(image.width());
+                let height = f64::from(image.height());
+                let fit = (text_width / width)
+                    .min((h - 8.0 - image_top) / height)
+                    .min(1.0);
+                ctx.translate(list + 24.0, image_top);
+                ctx.scale(fit, fit);
+                ctx.set_source_surface(image, 0.0, 0.0)?;
+                ctx.rectangle(0.0, 0.0, width, height);
+                ctx.fill()?;
             }
             ctx.restore()?;
         }

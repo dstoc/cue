@@ -3,7 +3,7 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
-use crate::providers::{CLIPBOARD, Jobs, Source, ThumbnailJob};
+use crate::providers::{CLIPBOARD, Jobs, Source};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
@@ -74,12 +74,12 @@ pub fn run() -> Result<Effect> {
         opened,
         palette: Palette::empty(),
         size: None,
+        thumbnail: Thumbnail::default(),
         dirty: true,
         awaiting_frame: false,
         exit: None,
         input_error: None,
         restore: None,
-        thumbnail: Thumbnail::default(),
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -132,6 +132,14 @@ fn request_available_size(layer: &LayerSurface) {
     layer.commit();
 }
 
+#[derive(Default)]
+struct Thumbnail {
+    selected: Option<String>,
+    image: Option<ImageSurface>,
+    pending: bool,
+    worker: Option<crate::providers::ThumbnailJob>,
+}
+
 struct Overlay {
     registry: RegistryState,
     outputs: OutputState,
@@ -143,6 +151,7 @@ struct Overlay {
     scale: Scale,
     layer: LayerSurface,
     palette: Palette,
+    thumbnail: Thumbnail,
     size: Option<(u32, u32)>,
     dirty: bool,
     awaiting_frame: bool,
@@ -150,64 +159,9 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
-    thumbnail: Thumbnail,
-}
-
-#[derive(Default)]
-struct Thumbnail {
-    selected: Option<String>,
-    image: Option<ImageSurface>,
-    pending: bool,
-    worker: Option<ThumbnailJob>,
 }
 
 impl Overlay {
-    fn update_thumbnail(&mut self) {
-        let target = self
-            .size
-            .filter(|&(w, h)| render::has_thumbnail_space(w, h))
-            .and_then(|_| self.palette.selected_result())
-            .filter(|(source, _)| *source == CLIPBOARD)
-            .and_then(|(_, item)| richclip::thumbnail::target(item));
-        if self.thumbnail.selected.as_deref() != target {
-            self.thumbnail.selected = target.map(str::to_owned);
-            self.thumbnail.image = None;
-            self.thumbnail.pending = target.is_some();
-            self.dirty = true;
-            if let Some(job) = &self.thumbnail.worker {
-                // Reap off the input path. The latest selection starts after this worker closes.
-                job.cancel();
-            }
-        }
-        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
-            return;
-        }
-        self.thumbnail.pending = false;
-        let Some(id) = self.thumbnail.selected.clone() else {
-            return;
-        };
-        let (job, reply) = ThumbnailJob::start(id.clone());
-        if self
-            .handle
-            .insert_source(reply, move |event, _, overlay| match event {
-                channel::Event::Msg(image) => {
-                    if !overlay.thumbnail.pending
-                        && overlay.thumbnail.selected.as_ref() == Some(&id)
-                    {
-                        overlay.thumbnail.image = image.map(|image| image.into_inner());
-                        overlay.dirty = true;
-                    }
-                }
-                channel::Event::Closed => {
-                    overlay.thumbnail.worker.take();
-                }
-            })
-            .is_ok()
-        {
-            self.thumbnail.worker = Some(job);
-        }
-    }
-
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Stay => {}
@@ -264,6 +218,52 @@ impl Overlay {
             Err(_) => self
                 .palette
                 .report_action_error("Could not confirm the clipboard restore."),
+        }
+    }
+
+    fn update_thumbnail(&mut self) {
+        let target = self
+            .size
+            .filter(|&(w, h)| render::has_thumbnail_space(w, h))
+            .and_then(|_| self.palette.selected_result())
+            .filter(|(source, _)| *source == CLIPBOARD)
+            .and_then(|(_, item)| richclip::thumbnail::target(item));
+        if self.thumbnail.selected.as_deref() != target {
+            self.thumbnail.selected = target.map(str::to_owned);
+            self.thumbnail.image = None;
+            self.thumbnail.pending = target.is_some();
+            self.dirty = true;
+            if let Some(job) = &self.thumbnail.worker {
+                // Reap off the input path. The latest selection starts after this worker closes.
+                job.cancel();
+            }
+        }
+        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
+            return;
+        }
+        self.thumbnail.pending = false;
+        let Some(id) = self.thumbnail.selected.clone() else {
+            return;
+        };
+        let (job, reply) = crate::providers::ThumbnailJob::start(id.clone());
+        if self
+            .handle
+            .insert_source(reply, move |event, _, overlay| match event {
+                channel::Event::Msg(image) => {
+                    if !overlay.thumbnail.pending
+                        && overlay.thumbnail.selected.as_ref() == Some(&id)
+                    {
+                        overlay.thumbnail.image = image.map(|image| image.into_inner());
+                        overlay.dirty = true;
+                    }
+                }
+                channel::Event::Closed => {
+                    overlay.thumbnail.worker.take();
+                }
+            })
+            .is_ok()
+        {
+            self.thumbnail.worker = Some(job);
         }
     }
 

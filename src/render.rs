@@ -345,17 +345,18 @@ pub fn draw_with_thumbnail(
             ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
             ctx.set_font_size(14.0);
             color(ctx, MUTED);
+            let thumbnail = thumbnail.filter(|_| has_thumbnail_space(width, height));
             let details = std::iter::once(&item.subtitle)
                 .chain(&item.metadata)
-                .chain(&item.preview_details);
-            let thumbnail = thumbnail.filter(|_| has_thumbnail_space(width, height));
+                .chain(&item.preview_details)
+                .filter(|line| !line.is_empty() && (thumbnail.is_none() || **line != item.title));
             let last_baseline = if thumbnail.is_some() {
                 h - 63.0
             } else {
                 h - 8.0
             };
             let mut image_top = 169.0;
-            for (line, detail) in details.filter(|s| !s.is_empty()).enumerate() {
+            for (line, detail) in details.enumerate() {
                 let baseline = 177.0 + 23.0 * line as f64;
                 if baseline > last_baseline {
                     break;

@@ -211,3 +211,46 @@ fn actual_png_draws_below_mime_details_at_both_scales_and_disappears_in_compact_
         }
     }
 }
+
+#[test]
+fn loaded_thumbnail_uses_the_title_once_and_keeps_other_mime_types() {
+    let preview = ImageSurface::create_from_png(&mut png(42, 21).as_slice()).unwrap();
+    let draw = |formats: &[&str], loaded: bool| {
+        let rows = serde_json::json!([{
+            "id": ID, "label": "image/png",
+            "formats": formats.iter().map(|mime| serde_json::json!({"mime": mime})).collect::<Vec<_>>()
+        }]);
+        let mut palette = Palette::empty();
+        let ticket = palette.start_snapshot("clipboard");
+        palette.finish_snapshot(
+            ticket,
+            Ok(list(Some(0), &serde_json::to_vec(&rows).unwrap()).unwrap()),
+        );
+        let frame = ImageSurface::create(Format::ARgb32, 840, 464).unwrap();
+        let ctx = Context::new(&frame).unwrap();
+        render::draw_with_thumbnail(
+            &ctx,
+            &palette,
+            840,
+            464,
+            Duration::ZERO,
+            loaded.then_some(&preview),
+        )
+        .unwrap();
+        drop(ctx);
+        frame.take_data().unwrap().to_vec()
+    };
+    let both = ["image/png", "image/tiff"];
+    assert!(
+        draw(&both, true) == draw(&["image/tiff"], true),
+        "duplicate title took a line"
+    );
+    assert!(
+        draw(&both, true) != draw(&[], true),
+        "the other MIME type disappeared"
+    );
+    assert!(
+        draw(&both, false) != draw(&["image/tiff"], false),
+        "fallback lost a format"
+    );
+}

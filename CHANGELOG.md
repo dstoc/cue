@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.1.0 (2026-12-01)
+
+
+### Features
+
+* open an editable Wayland palette on the focused output ([#2](https://github.com/dstoc/cue/issues/2)) ([a077ae6](https://github.com/dstoc/cue/commit/a077ae6b731f9458deecea90fd96ece126b70a77))
+* search and focus Chrome tabs through the v1 CLI ([#5](https://github.com/dstoc/cue/issues/5)) ([883e03c](https://github.com/dstoc/cue/commit/883e03c212a2c77aca493279fe8fe45c30ed062b))
+* search and restore Richclip history from the palette ([#7](https://github.com/dstoc/cue/issues/7)) ([ffe9bd9](https://github.com/dstoc/cue/commit/ffe9bd9c1e2694e69541b361c8815d40b7b85d64))
+* search provider snapshots with stable selection and nested scopes ([#3](https://github.com/dstoc/cue/issues/3)) ([5ae1e59](https://github.com/dstoc/cue/commit/5ae1e59fdfbf99cdf23559b53d567d7a9a246cb5))
+* switch to Stile windows and workspaces after releasing focus ([#4](https://github.com/dstoc/cue/issues/4)) ([cdec93b](https://github.com/dstoc/cue/commit/cdec93bf17c8d5dc2c64bd0460930d00cbf192b2))

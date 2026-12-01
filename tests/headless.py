@@ -644,7 +644,9 @@ def test(cue, runtime):
             return proc, offset
 
         def seen(offset):
-            return [json.loads(line) for line in clip_calls.read_bytes()[offset:].splitlines()]
+            calls = [json.loads(line) for line in clip_calls.read_bytes()[offset:].splitlines()]
+            # The second duplicate is the only image in the restore fixture.
+            return [args for args in calls if args != ["thumbnail", entries[1]["id"]]]
 
         def done(proc):
             _, stderr = proc.communicate(timeout=5)
@@ -826,6 +828,9 @@ def test(cue, runtime):
         recently_closed(other)
         synced_tabs(other)
         clipboard(other, peer_log)
+        richclip.symlink_to(fake_richclip)
+        from thumbnail_river import check_thumbnails
+        check_thumbnails(other, env, lambda **kwargs: start(cue, **kwargs), run, stile, frame)
     finally:
         if display is not None:
             display.disconnect()

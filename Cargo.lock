@@ -121,6 +121,7 @@ dependencies = [
  "cairo-rs",
  "calloop",
  "calloop-wayland-source",
+ "rustix",
  "serde",
  "serde_json",
  "smithay-client-toolkit",

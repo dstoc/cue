@@ -3,6 +3,8 @@ use crate::palette::{Action, Item};
 use serde::Deserialize;
 use std::collections::HashSet;
 
+pub mod thumbnail;
+
 pub const LIST_ARGS: [&str; 4] = ["list", "--json", "--limit", "50"];
 const SCOPE: &str = "Clipboard History";
 
@@ -83,12 +85,12 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
     Ok(items)
 }
 
+fn item_id(id: &str) -> Option<&str> {
+    id.strip_prefix("item:").filter(|id| valid_id(id))
+}
+
 pub fn restore_args(id: &str) -> Result<[&str; 2], Error> {
-    let id = id
-        .strip_prefix("item:")
-        .filter(|s| valid_id(s))
-        .ok_or(Error::StaleTarget)?;
-    Ok(["restore", id])
+    Ok(["restore", item_id(id).ok_or(Error::StaleTarget)?])
 }
 
 pub fn restore(status: Option<i32>) -> Result<(), Error> {

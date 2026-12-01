@@ -1,0 +1,304 @@
+//! Bounded Stile v1 queries on the same connection as the eventual focus request.
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::{BufRead, BufReader, Write},
+    num::NonZeroU32,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    time::Instant,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ordinary {
+    pub id: String,
+    pub instance: String,
+    pub revision: u64,
+    pub app: String,
+}
+
+impl Ordinary {
+    /// A render can advance Stile's revision while this ordinary window keeps focus.
+    pub fn same_window_as(&self, later: &Self) -> bool {
+        self.instance == later.instance
+            && self.id == later.id
+            && self.app == later.app
+            && self.revision <= later.revision
+    }
+}
+
+pub struct Desktop {
+    reader: BufReader<UnixStream>,
+    next_id: u64,
+    healthy: bool,
+}
+
+#[derive(Deserialize)]
+struct Reply<T> {
+    version: u32,
+    id: u64,
+    ok: bool,
+    instance: String,
+    revision: u64,
+    result: T,
+}
+
+#[derive(Deserialize)]
+struct State {
+    instance: String,
+    revision: u64,
+    locked: bool,
+    exclusive_layer_focus: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    focused_window: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Focused {
+    window: Option<Window>,
+}
+
+#[derive(Deserialize)]
+struct Window {
+    id: String,
+    app_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    parent: Option<String>,
+    workspace: Option<NonZeroU32>,
+    visible: bool,
+    focused: bool,
+}
+
+impl Window {
+    fn recognized_app(&self) -> Option<&str> {
+        let app = self.app_id.as_deref()?;
+        matches!(
+            app,
+            "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable"
+        )
+        .then_some(app)
+    }
+
+    fn chrome_app(&self) -> Option<&str> {
+        let app = self.recognized_app()?;
+        (self.visible && self.workspace.is_some() && self.parent.is_none() && valid_id(&self.id))
+            .then_some(app)
+    }
+}
+
+fn eligible_window<'a>(rows: &'a [Window], id: &str, app: &str) -> Option<&'a Window> {
+    // Stile exposes transient parents but no modal flag. A visible child
+    // can own the next input even when its parent is explicitly focused.
+    if rows
+        .iter()
+        .any(|w| w.visible && w.parent.as_deref() == Some(id))
+    {
+        return None;
+    }
+    let mut matching = rows.iter().filter(|w| w.id == id);
+    let window = matching.next()?;
+    (window.chrome_app()? == app && matching.next().is_none()).then_some(window)
+}
+
+fn other_in_pair<'a>(rows: &'a [Window], anchor: &Ordinary) -> Option<&'a Window> {
+    eligible_window(rows, &anchor.id, &anchor.app)?;
+    // Count every recognized Chrome window, including windows that would be unsafe to focus.
+    let mut others = rows
+        .iter()
+        .filter(|w| w.recognized_app().is_some() && w.id != anchor.id);
+    let other = others.next()?;
+    if others.next().is_some() {
+        return None;
+    }
+    eligible_window(rows, &other.id, &anchor.app)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
+impl Desktop {
+    pub fn connect() -> Option<Self> {
+        let path = match env::var_os("STILE_SOCKET").filter(|s| !s.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let runtime = env::var_os("XDG_RUNTIME_DIR")?;
+                let display = env::var("WAYLAND_DISPLAY").ok()?;
+                if display.is_empty() || display.contains('/') {
+                    return None;
+                }
+                PathBuf::from(runtime).join(format!("stile-{display}/stile.sock"))
+            }
+        };
+        // A full Unix listener backlog can block connect(). Decline immediately in that case.
+        let fd = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )
+        .ok()?;
+        connect(&fd, &SocketAddrUnix::new(path).ok()?).ok()?;
+        let stream = UnixStream::from(fd);
+        stream.set_nonblocking(false).ok()?;
+        Some(Self {
+            reader: BufReader::new(stream),
+            next_id: 1,
+            healthy: true,
+        })
+    }
+
+    fn request<T: DeserializeOwned>(
+        &mut self,
+        command: Value,
+        deadline: Instant,
+    ) -> Option<Reply<T>> {
+        if !self.healthy {
+            return None;
+        }
+        // An incomplete exchange leaves the byte stream unusable for further commands.
+        self.healthy = false;
+        let id = self.next_id;
+        self.next_id = id.checked_add(1)?;
+        let mut data =
+            serde_json::to_vec(&json!({"version":1,"id":id,"command":command,"warp":false}))
+                .ok()?;
+        data.push(b'\n');
+        let mut pending = data.as_slice();
+        while !pending.is_empty() {
+            let stream = self.reader.get_mut();
+            stream
+                .set_write_timeout(Some(deadline.checked_duration_since(Instant::now())?))
+                .ok()?;
+            let written = stream.write(pending).ok()?;
+            if written == 0 {
+                return None;
+            }
+            pending = &pending[written..];
+        }
+        data.clear();
+        loop {
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?))
+                .ok()?;
+            let chunk = self.reader.fill_buf().ok()?;
+            let newline = chunk.iter().position(|&b| b == b'\n');
+            let count = newline.map_or(chunk.len(), |i| i + 1);
+            if count == 0 || data.len() + count > 512 * 1024 {
+                return None;
+            }
+            data.extend_from_slice(&chunk[..count]);
+            self.reader.consume(count);
+            if newline.is_some() {
+                break;
+            }
+        }
+        let reply: Reply<T> = serde_json::from_slice(&data).ok()?;
+        self.healthy = reply.version == 1
+            && reply.id == id
+            && reply.ok
+            && valid_id(&reply.instance)
+            && Instant::now() < deadline;
+        self.healthy.then_some(reply)
+    }
+
+    fn state(&mut self, deadline: Instant) -> Option<Reply<State>> {
+        let state = self.request::<State>(json!({"op":"get","what":"state"}), deadline)?;
+        (!state.result.locked
+            && !state.result.exclusive_layer_focus
+            && state.instance == state.result.instance
+            && state.revision == state.result.revision)
+            .then_some(state)
+    }
+
+    pub fn ordinary(&mut self, deadline: Instant) -> Option<Ordinary> {
+        let state = self.state(deadline)?;
+        let current = state.result.focused_window?;
+        let focused = self.request::<Focused>(json!({"op":"get","what":"focused"}), deadline)?;
+        let window = focused.result.window?;
+        let app = window.chrome_app()?.to_owned();
+        (window.focused
+            && window.id == current
+            && focused.instance == state.instance
+            && focused.revision == state.revision)
+            .then_some(Ordinary {
+                id: window.id,
+                app,
+                instance: state.instance,
+                revision: state.revision,
+            })
+    }
+
+    pub fn other_chrome(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Ordinary> {
+        let windows =
+            self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
+        if windows.instance != origin.instance
+            || windows.revision < origin.revision
+            || !windows
+                .result
+                .iter()
+                .all(|w| w.focused == (w.id == origin.id))
+        {
+            return None;
+        }
+        let other = other_in_pair(&windows.result, origin)?;
+        Some(Ordinary {
+            id: other.id.clone(),
+            ..origin.clone()
+        })
+    }
+
+    pub fn focus_if_live(
+        &mut self,
+        target: &Ordinary,
+        anchor: Option<&Ordinary>,
+        deadline: Instant,
+    ) -> bool {
+        self.focus(target, anchor, deadline) == Some(true)
+    }
+
+    fn focus(
+        &mut self,
+        candidate: &Ordinary,
+        anchor: Option<&Ordinary>,
+        deadline: Instant,
+    ) -> Option<bool> {
+        let state = self.state(deadline)?;
+        if state.instance != candidate.instance || state.revision < candidate.revision {
+            return None;
+        }
+        let windows =
+            self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
+        if windows.instance != state.instance || windows.revision != state.revision {
+            return None;
+        }
+        let window = eligible_window(&windows.result, &candidate.id, &candidate.app)?;
+        if let Some(anchor) = anchor
+            && (anchor.instance != candidate.instance
+                || anchor.revision != candidate.revision
+                || other_in_pair(&windows.result, anchor)?.id != candidate.id)
+        {
+            return None;
+        }
+        let was_focused = state.result.focused_window.as_ref() == Some(&candidate.id);
+        if window.focused != was_focused {
+            return None;
+        }
+        let focus = self.request::<super::FocusResult>(
+            json!({"op":"focus_window","window":candidate.id}),
+            deadline,
+        )?;
+        Some(
+            focus.instance == state.instance
+                && focus.revision >= state.revision
+                && (focus.result.changed || was_focused),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/support/stile_pairing.rs"]
+mod tests;

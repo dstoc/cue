@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.2](https://github.com/dstoc/cue/compare/v0.1.1...v0.1.2) (2026-12-01)
+
+
+### Features
+
+* best-effort Chrome keyboard handoff from ordinary focus ([#17](https://github.com/dstoc/cue/issues/17)) ([1fc5886](https://github.com/dstoc/cue/commit/1fc5886976e9f82ea84ba2e6cdb449009019335b))
+* browse synced Chrome tabs and open them locally ([#16](https://github.com/dstoc/cue/issues/16)) ([64ac806](https://github.com/dstoc/cue/commit/64ac806d657e77ba764919a2d359b141efc2d9b4))
+* preview the selected clipboard image with Richclip ([#15](https://github.com/dstoc/cue/issues/15)) ([01d4a54](https://github.com/dstoc/cue/commit/01d4a54918d36a336a94c8f7bb2cbedb14b1844d))
+* search and restore local Chrome sessions in Recently Closed ([#11](https://github.com/dstoc/cue/issues/11)) ([b9044a4](https://github.com/dstoc/cue/commit/b9044a4d3fd47754b421dd5d2a82586ff3ac0228))
+
 ## [0.1.1](https://github.com/dstoc/cue/compare/v0.1.0...v0.1.1) (2026-12-01)
 
 

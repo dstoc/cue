@@ -79,6 +79,14 @@ impl Source {
 
     pub fn load(
         self,
+        run: impl FnMut(&[&str]) -> Result<Vec<u8>, LoadError>,
+    ) -> Result<Vec<Item>, LoadError> {
+        self.rows(true, run)
+    }
+
+    fn rows(
+        self,
+        include_stashed: bool,
         mut run: impl FnMut(&[&str]) -> Result<Vec<u8>, LoadError>,
     ) -> Result<Vec<Item>, LoadError> {
         let bytes = run(&["get", self.provider()])?;
@@ -87,7 +95,8 @@ impl Source {
         match self {
             Self::Windows => {
                 let reply: Reply<Vec<Window>> = reply(&bytes)?;
-                let supports_restore = reply.result.iter().any(Window::is_stashed)
+                let supports_restore = include_stashed
+                    && reply.result.iter().any(Window::is_stashed)
                     && run(&["get", "capabilities"])
                         .ok()
                         .and_then(|bytes| self::reply::<Capabilities>(&bytes).ok())
@@ -155,7 +164,9 @@ impl Source {
         let (instance, target) = id.split_once('\0').ok_or(LoadError::Unavailable)?;
         // A number can disappear after enumeration. Stile creates an unknown
         // workspace on demand, so recheck immediately before the switch.
-        if !self.load(&mut run)?.iter().any(|item| {
+        // Ordinary focus does not need the restore capability, even if other windows are stashed.
+        let rows = self.rows(action == "restore", &mut run)?;
+        if !rows.iter().any(|item| {
             item.id == id && matches!(&item.primary, Action::Run(current) if current == action)
         }) {
             return Err(LoadError::Unavailable);

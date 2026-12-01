@@ -83,18 +83,14 @@ fn actions_revalidate_identity_and_use_stile_argv() {
             .activate(&rows[target].id, "focus", |args| {
                 calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
                 match args {
-                    ["get", "capabilities"] => Ok(reply("stile-12", json!({}))),
                     ["get", _] => Ok(list.clone()),
                     _ => Ok(reply("stile-12", json!({"changed":false}))),
                 }
             })
             .unwrap();
         assert_eq!(calls[0], ["get", source.provider()]);
-        assert_eq!(calls.last().unwrap(), &action);
-        assert_eq!(
-            calls.len(),
-            if source.provider() == "windows" { 3 } else { 2 }
-        );
+        assert_eq!(calls[1], action);
+        assert_eq!(calls.len(), 2);
     }
 }
 
@@ -169,6 +165,41 @@ fn capabilities(instance: &str) -> Vec<u8> {
 }
 
 #[test]
+fn ordinary_windows_survive_a_missing_or_unusable_restore_capability() {
+    for capability in [
+        Err(LoadError::TimedOut),
+        Ok(capabilities("other-manager")),
+        Ok(reply("stile-12", json!({"targeted_float_restore": false}))),
+        Ok(reply("stile-12", json!({"targeted_float_restore": "true"}))),
+    ] {
+        let rows = Source::Windows
+            .load(|args| match args {
+                ["get", "windows"] => Ok(reply("stile-12", windows())),
+                ["get", "capabilities"] => capability.clone(),
+                _ => panic!("unexpected command: {args:?}"),
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|row| row.primary == Action::Run("focus".into()))
+        );
+    }
+
+    let rows = Source::Windows
+        .load(|args| {
+            assert_eq!(args, ["get", "windows"]);
+            Ok(reply(
+                "stile-12",
+                json!([{"id": "ordinary", "workspace": 2}]),
+            ))
+        })
+        .unwrap();
+    assert_eq!(rows[1].id, "stile-12\0ordinary");
+}
+
+#[test]
 fn stashed_window_is_searchable_and_restores_by_exact_id_and_instance() {
     let source = Source::Windows;
     let rows = source
@@ -184,7 +215,19 @@ fn stashed_window_is_searchable_and_restores_by_exact_id_and_instance() {
     assert_eq!(stashed.scope, "Windows");
     assert_eq!(stashed.subtitle, "Stashed");
     assert_eq!(stashed.primary, Action::Run("restore".into()));
-    for changed in [true, false] {
+    for (response, expected) in [
+        (Ok(reply("stile-12", json!({"changed": true}))), Ok(())),
+        (
+            Ok(reply("stile-12", json!({"changed": false}))),
+            Err(LoadError::Unavailable),
+        ),
+        (
+            Ok(reply("replacement", json!({"changed": true}))),
+            Err(LoadError::Unavailable),
+        ),
+        (Err(LoadError::TimedOut), Err(LoadError::TimedOut)),
+    ] {
+        let mut restores = 0;
         assert_eq!(
             source.activate(&stashed.id, "restore", |args| match args {
                 ["get", "windows"] => Ok(reply("stile-12", windows())),
@@ -197,16 +240,14 @@ fn stashed_window_is_searchable_and_restores_by_exact_id_and_instance() {
                     "--instance",
                     "stile-12",
                 ] => {
-                    Ok(reply("stile-12", json!({"changed": changed})))
+                    restores += 1;
+                    response.clone()
                 }
                 _ => panic!("unexpected command: {args:?}"),
             }),
-            if changed {
-                Ok(())
-            } else {
-                Err(LoadError::Unavailable)
-            }
+            expected
         );
+        assert_eq!(restores, 1);
     }
 }
 

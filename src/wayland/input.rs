@@ -19,6 +19,7 @@ use wayland_client::{
 pub(super) struct SeatInput {
     keyboard: Option<WlKeyboard>,
     modifiers: Modifiers,
+    backspace_popped: bool,
     pointer: Option<WlPointer>,
     wheel_fraction: f64,
 }
@@ -104,7 +105,7 @@ impl Overlay {
         let Some(data) = kb.data::<KeyboardData<Self, ()>>() else {
             return;
         };
-        let Some(input) = self.input.get(data.seat()) else {
+        let Some(input) = self.input.get_mut(data.seat()) else {
             return;
         };
         let modifiers = input.modifiers;
@@ -124,7 +125,16 @@ impl Overlay {
             Keysym::Right => self.palette.move_right(),
             Keysym::Home => self.palette.move_home(),
             Keysym::End => self.palette.move_end(),
-            Keysym::BackSpace => self.palette.backspace(),
+            Keysym::BackSpace => {
+                // A held key edits only the field where the press started.
+                if repeated && (input.backspace_popped || self.palette.query().is_empty()) {
+                    return;
+                }
+                input.backspace_popped = self.palette.backspace();
+                if input.backspace_popped {
+                    self.cancel_restore();
+                }
+            }
             Keysym::Delete => self.palette.delete(),
             _ if !modifiers.ctrl && !modifiers.logo && !modifiers.alt => {
                 if let Some(text) = event.utf8

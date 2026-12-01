@@ -12,7 +12,7 @@ Cue accepts up to 32 MiB for the combined list of open tabs across all profiles.
 
 **Known issue on River 0.5.2 with Stile v0.1.1.** When you select a Chrome tab on another output, the tab can become active while the previous window still receives your typing. Check which window has keyboard focus before typing.
 
-The clipboard provider reads up to 50 labels with `richclip list --json --limit 50`. Enter restores the selected item with `richclip restore ID`. Cue closes after a successful restore. Paste normally in the destination application. If restore fails, Cue keeps the query and selection and shows an error. Escape stops Cue from waiting. Richclip can still apply a restore it already accepted. Cue never retries the restore automatically. Clipboard labels stay in memory for the invocation.
+The clipboard provider shows the available MIME types in the detail pane without loading images. When an item has no label, Cue uses its first MIME type as the title, or “Clipboard item” if the list supplies no type. Cue reads up to 50 entries with `richclip list --json --limit 50`. Enter restores the selected item with `richclip restore ID`. Cue closes after a successful restore. Paste normally in the destination application. If restore fails, Cue keeps the query and selection and shows an error. Escape stops Cue from waiting. Richclip can still apply a restore it already accepted. Cue never retries the restore automatically. Clipboard labels stay in memory for the invocation.
 
 - [Proposal and implementation milestones](docs/proposal.md)
 - [Product principles](manifesto.md)

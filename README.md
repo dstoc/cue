@@ -23,7 +23,7 @@ The clipboard provider reads up to 50 labels with `richclip list --json --limit 
 
 Install Rustup, pkg-config, and the development files for Cairo and xkbcommon. The repository pins the Rust toolchain. Run `scripts/all-checks.sh` for formatting, Clippy, renderer and input checks. These checks run without a desktop session. Set `CUE_SCREENSHOT_DIR=target/screenshots` to save the synthetic renderer cases as PNGs.
 
-The stashed-window fixture creates a modal dialog and checks which window receives a key after selection. It uses the River test tools, a C compiler, and GTK 3 development files. Run `python3 tests/stashed_floats.py target/debug/cue /path/to/stile --expect supported` with the [tested Stile revision](https://github.com/dstoc/stile/commit/d751e1e00ac3e33971e02b156b3475209e6960ca). Use `--expect unsupported` with Stile v0.1.1 to check that ordinary window switching still works.
+The stashed-window fixture creates a modal dialog and checks which window receives a key after selection. It uses the River test tools, a C compiler, and GTK 3 development files. Run `python3 tests/stashed_floats.py target/debug/cue /path/to/stile --expect supported` with a Stile build that supports targeted restore. Use `--expect unsupported` with Stile v0.1.1 to check that ordinary window switching still works. The supported run used source tree `ef03a775550749d39906725033c24c60fabe6259`. [Tested Stile revision](https://github.com/dstoc/stile/commit/2292239bbe0b8790c8505be5602d170eb93d96c4)
 
 Set `CUE_TEST_RIVER=1` to run the two-output River fixture as well. The [CI workflow](.github/workflows/ci.yml) lists its packages and pins the Stile binary.
 

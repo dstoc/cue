@@ -120,7 +120,7 @@ Cue switches among open windows and workspaces through Stile. Launching applicat
 
 Enter on a window switches to its workspace and focuses the window, including across monitors. Enter on a workspace switches to that workspace. For either action, release Cue’s keyboard focus before asking Stile to switch, and do not restore focus to the old window afterward.
 
-When Stile reports support for targeted float restore, include stashed windows and label them **Stashed**. Enter restores the exact selected window and its stashed transient family to the active workspace, then focuses the selected window. Cue does not restore other stashed windows. On older versions of Stile, omit stashed windows and keep ordinary window switching available. Escape without running an action still restores the previous focus.
+When Stile reports support for targeted float restore, include stashed windows and label them **Stashed**. Enter asks Stile to restore the selected window and its stashed transient family to the active workspace and focus the selected window. Application-modal input rules still apply. Unrelated windows stay stashed. On older versions of Stile, omit stashed windows and keep ordinary window switching available. Escape without running an action still restores the previous focus.
 
 With Stile v0.1.1, Cue reads the workspace list and requests the switch in separate calls. A workspace can disappear after any client-side recheck. Stile can then recreate it when handling the switch. An atomic switch to an existing workspace would prevent this race.
 

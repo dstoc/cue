@@ -4,6 +4,8 @@ Cue is a keyboard-first command palette for Wayland. It opens on the keyboard-fo
 
 Run `cargo run --locked` in a River session managed by Stile. The compositor owns the shortcut that starts Cue. Enter releases the keyboard before switching to a window, workspace, or browser tab. Escape restores the previous query and selection inside a scope and closes Cue at the top level. The pointer and wheel also select and scroll results.
 
+Cue checks that the selected Stile workspace still exists before switching. If the workspace disappears between that check and the switch, Stile v0.1.1 can recreate it.
+
 Chrome support uses `chromectl tabs --json` once per invocation. Cue filters that snapshot while you type. It shows the tab title, URL and profile. Partial profile failures leave reachable tabs searchable. On Enter, Cue releases the keyboard and passes the selected tab's opaque reference to `chromectl focus`. Chrome activates that tab and attempts to focus its containing window. The CLI reports tab activation and acknowledgement of the window request separately. [Supported v1 CLI contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md)
 
 Search for **Recently Closed** and press Enter to list local tabs and windows from Chrome profiles where you have enabled access in the chromectl extension. Search within the list, select an entry and press Enter to restore it. A closed window appears as one entry with its tab count. Opening the scope only lists entries. If a restore times out, check Chrome before trying again. [Recently closed and restore contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md#list-and-restore-recently-closed-entries)

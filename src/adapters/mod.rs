@@ -9,6 +9,7 @@ pub enum Error {
     Unavailable,
     StaleTarget,
     InvalidCommand,
+    TooLarge,
     InvalidResponse,
 }
 
@@ -20,7 +21,7 @@ impl Error {
             Self::Unavailable => "The provider is unavailable.",
             Self::StaleTarget => "The selected item is no longer available.",
             Self::InvalidCommand => "The installed provider does not support this command.",
-            Self::InvalidResponse => "The provider returned an invalid response.",
+            Self::TooLarge | Self::InvalidResponse => "The provider returned an invalid response.",
         }
     }
 }

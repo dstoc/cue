@@ -47,7 +47,7 @@ fn chromectl(args: &[&str], limit: usize, cancelled: &AtomicBool) -> Result<Outp
     )
     .map_err(|error| match error {
         CommandError::TimedOut => Error::TimedOut,
-        CommandError::TooLarge => Error::InvalidResponse,
+        CommandError::TooLarge => Error::TooLarge,
         CommandError::Unavailable | CommandError::Cancelled => Error::Unavailable,
     })
 }
@@ -101,7 +101,7 @@ impl Source {
                         } else {
                             LoadError::Unavailable
                         }),
-                        notice: Some(error.message()),
+                        notice: Some(chrome::load_error(error)),
                     },
                 }
             }

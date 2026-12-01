@@ -117,12 +117,20 @@ def test(cue, runtime):
         assert not different(peer_frame, frame(other))
         assert not key_reached(source_log, "x") and not key_reached(peer_log, "x")
 
-        run("wtype", "-k", "BackSpace")
-
-        def selected_frame():
+        def selected_frame(previous=None):
             image = frame(output)
-            return image if color_bounds(image, "#455740") else None
-        initial = eventually("selected row on keyboard-focused output", selected_frame)
+            if color_bounds(image, "#455740") and (previous is None or different(previous, image)):
+                # Wait for typing, incoming rows, and compositor repaint to settle.
+                if not different(image, frame(output)):
+                    return image
+
+        def restored(description, expected):
+            eventually(description, lambda: not different(expected, frame(output)))
+
+        run("wtype", "-k", "BackSpace", "Sample results")
+        outer = eventually("scope shortcut selected by its global query", selected_frame)
+        run("wtype", "-k", "Return")
+        initial = eventually("entered the sample scope", lambda: selected_frame(outer))
         first_row = color_bounds(initial, "#455740")
         left, top, right, bottom = color_bounds(initial, "#242620")
         assert abs(left - (initial.width - right)) <= 4, "overlay is not horizontally centered"
@@ -150,6 +158,26 @@ def test(cue, runtime):
         run("wtype", "-k", "BackSpace")
         eventually("deleted composed character", lambda:
                    not different(initial, frame(output)))
+        run("wtype", "2")
+        filtered = eventually("typed a query inside the sample scope", lambda: selected_frame(initial))
+        run("wtype", "-k", "Down")
+        target = eventually("selected another matching sample", lambda: selected_frame(filtered))
+        assert color_bounds(target, "#455740")[1] > color_bounds(filtered, "#455740")[1]
+        run("wtype", "-M", "ctrl", "-k", "Return", "-m", "ctrl")
+        actions = eventually("opened actions for the selected sample", lambda: selected_frame(target))
+        run("wtype", "Search")
+        action_query = eventually("searched the action menu", lambda: selected_frame(actions))
+        run("wtype", "-k", "Return")
+        restored("action opened a fresh sample scope", initial)
+        run("wtype", "-k", "Escape")
+        restored("Escape restored the action search", action_query)
+        run("wtype", "-k", "Escape")
+        restored("Escape restored the scoped query and its nondefault selection", target)
+        run("wtype", "-k", "Escape")
+        restored("Escape restored the global query and selected shortcut", outer)
+
+        run("wtype", "-k", "Return")
+        restored("reopened the sample scope", initial)
         run("wtype", "-k", "Down")
 
         def next_row():
@@ -173,15 +201,20 @@ def test(cue, runtime):
             path = Path(directory)
             path.mkdir(parents=True, exist_ok=True)
             initial.save(path / f"river-{output}.png")
+            action_query.save(path / f"river-{output}-actions.png")
             last.save(path / f"river-{output}-scrolled.png")
 
+        run("wtype", "-k", "Escape")
+        restored("left the scrolled sample scope", outer)
         run("wtype", "-k", "Escape")
         eventually("exclusive focus released", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])
         run("wtype", after_key)
         eventually("original receiver got the post-Escape key", lambda: key_reached(source_log, after_key))
         assert has_pointer(peer_log) and not key_reached(peer_log, after_key)
-        print(f"River/Stile released keys to {output}. Pointer stayed on {other}.", flush=True)
+        print(f"{output}: nested Escape restored the action search, selected sample, and global "
+              f"shortcut. Top-level Escape returned keys to the receiver with the pointer on {other}.",
+              flush=True)
 
     try:
         start("river", "-no-xwayland", "-c",

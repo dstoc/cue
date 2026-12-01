@@ -1,12 +1,16 @@
 mod input;
 mod scale;
 
-use std::{collections::HashMap, error::Error};
+use std::{collections::HashMap, error::Error, time::Instant};
 
+use crate::providers;
 use cairo::{Context, Format, ImageSurface};
-use calloop::{EventLoop, LoopHandle};
+use calloop::{EventLoop, LoopHandle, channel};
 use calloop_wayland_source::WaylandSource;
-use cue::{palette::Palette, render};
+use cue::{
+    palette::{Effect, LoadError, Palette},
+    render,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, SurfaceData},
     delegate_dispatch2, delegate_registry,
@@ -36,7 +40,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PANEL_WIDTH: u32 = 840;
 const PANEL_HEIGHT: u32 = 464;
 
-pub fn run() -> Result<()> {
+pub fn run() -> Result<Effect> {
+    let opened = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| format!("connect to Wayland: {e}"))?;
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
@@ -54,6 +59,8 @@ pub fn run() -> Result<()> {
     layer.set_exclusive_zone(0);
     request_available_size(&layer);
 
+    let mut palette = Palette::empty();
+    let pending = palette.start_snapshot("sample");
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -64,34 +71,48 @@ pub fn run() -> Result<()> {
         pool,
         layer,
         scale,
-        palette: Palette::sample(),
+        opened,
+        palette,
         size: None,
         dirty: true,
         awaiting_frame: false,
-        exit: false,
+        exit: None,
         input_error: None,
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
         .map_err(|e| e.error)?;
 
-    while !overlay.exit {
+    events
+        .handle()
+        .insert_source(providers::samples(), move |event, _, overlay| {
+            let result = match event {
+                channel::Event::Msg(items) => Ok(items),
+                channel::Event::Closed => Err(LoadError::Unavailable),
+            };
+            overlay.dirty |= overlay.palette.finish_snapshot(pending, result);
+        })
+        .map_err(|e| e.error)?;
+
+    let terminal = loop {
         events.dispatch(None, &mut overlay)?;
         if let Some(error) = overlay.input_error.take() {
             return Err(error);
         }
-        if !overlay.exit
-            && overlay.dirty
+        if let Some(effect) = overlay.exit.take() {
+            break effect;
+        }
+        if overlay.dirty
             && !overlay.awaiting_frame
             && let Some((width, height)) = overlay.size
         {
             overlay.draw(&qh, width, height)?;
         }
-    }
+    };
     // Destroy the exclusive layer before a caller requests a new focus destination.
     drop(overlay);
     conn.roundtrip()?;
-    Ok(())
+    Ok(terminal)
 }
 
 // Measure the usable area before attaching the first buffer, including on small outputs.
@@ -115,11 +136,19 @@ struct Overlay {
     size: Option<(u32, u32)>,
     dirty: bool,
     awaiting_frame: bool,
-    exit: bool,
+    opened: Instant,
+    exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
 }
 
 impl Overlay {
+    fn apply(&mut self, effect: Effect) {
+        if !matches!(effect, Effect::Stay) {
+            self.exit.get_or_insert(effect);
+        }
+        self.dirty = true;
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
         let surface = self.layer.wl_surface();
         let (px_width, px_height) = self.scale.configure(surface, width, height)?;
@@ -129,7 +158,13 @@ impl Overlay {
             f64::from(px_width) / f64::from(width),
             f64::from(px_height) / f64::from(height),
         );
-        render::draw(&context, &self.palette, width, height)?;
+        render::draw(
+            &context,
+            &self.palette,
+            width,
+            height,
+            self.opened.elapsed(),
+        )?;
         drop(context);
         let (buffer, canvas) = self.pool.create_buffer(
             px_width,
@@ -175,7 +210,7 @@ impl LayerShellHandler for Overlay {
         self.dirty = true;
     }
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.exit = true;
+        self.apply(Effect::Dismiss);
     }
 }
 
@@ -192,6 +227,7 @@ impl CompositorHandler for Overlay {
     }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
         self.awaiting_frame = false;
+        self.dirty |= self.palette.loading();
     }
     fn transform_changed(
         &mut self,

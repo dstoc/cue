@@ -1,8 +1,26 @@
-use cue::palette::Palette;
+use cue::palette::{Action, Item, Palette};
+
+fn samples() -> Palette {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("sample");
+    let scope = "Sample results";
+    let mut items = vec![Item::new("samples", scope, "", Action::Scope(scope.into()))];
+    items.extend((1..=24).map(|n| {
+        Item::new(
+            n.to_string(),
+            format!("Sample {n:02}"),
+            scope,
+            Action::Dismiss,
+        )
+    }));
+    palette.finish_snapshot(ticket, Ok(items));
+    palette.activate(false);
+    palette
+}
 
 #[test]
 fn edit_in_the_middle_of_multibyte_text() {
-    let mut palette = Palette::sample();
+    let mut palette = samples();
     palette.insert("é界");
     palette.move_left();
     assert_eq!(&palette.query()[..palette.caret()], "é");
@@ -23,14 +41,14 @@ fn edit_in_the_middle_of_multibyte_text() {
 
 #[test]
 fn keeps_the_query_on_one_line() {
-    let mut palette = Palette::sample();
+    let mut palette = samples();
     palette.insert("ab\n\r\0\tcd");
     assert_eq!(palette.query(), "abcd");
 }
 
 #[test]
 fn filtering_keeps_a_matching_selection() {
-    let mut palette = Palette::sample();
+    let mut palette = samples();
     palette.set_capacity(3);
     palette.move_selection(11);
     palette.insert("PLE 1");
@@ -47,7 +65,7 @@ fn filtering_keeps_a_matching_selection() {
 
 #[test]
 fn arrows_keep_the_selection_in_view_when_the_palette_resizes() {
-    let mut palette = Palette::sample();
+    let mut palette = samples();
     palette.set_capacity(3);
     palette.move_selection(3);
     assert_eq!(
@@ -74,7 +92,7 @@ fn arrows_keep_the_selection_in_view_when_the_palette_resizes() {
 
 #[test]
 fn scroll_and_pointer_hit_testing_use_visible_offsets() {
-    let mut palette = Palette::sample();
+    let mut palette = samples();
     palette.set_capacity(4);
     palette.scroll(5);
     assert_eq!(palette.selected_title(), Some("Sample 06"));

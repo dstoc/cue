@@ -24,10 +24,14 @@ def eventually(description, probe):
     raise AssertionError(f"timed out waiting for {description}")
 
 
-def color_bounds(image, color):
+def color_mask(image, color):
     channels = ImageChops.difference(image, Image.new("RGB", image.size, color)).split()
     distance = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    return distance.point([255] + [0] * 255).getbbox()
+    return distance.point([255] + [0] * 255)
+
+
+def color_bounds(image, color):
+    return color_mask(image, color).getbbox()
 
 
 def different(left, right):
@@ -226,7 +230,6 @@ def test(cue, runtime):
     def switch(source, dest, scope, marker):
         output, _, _, source_log = source
         other, workspace, window, dest_log = dest
-        open_palette()
 
         # Windows match their app ID globally. Workspaces match their output name.
         query = "wev" if scope == "Windows" else other
@@ -310,6 +313,39 @@ def test(cue, runtime):
         print("Synthetic chromectl: full and partial snapshots, focus after release, stale reference,"
               " and a disconnected provider passed.", flush=True)
 
+    def chrome_overflow(source, destination):
+        def warning():
+            mask = color_mask(frame(source[0]), "#e5c693")
+            return mask if mask.getbbox() else None
+
+        # Compare rendered glyphs on this output, independent of its fonts. A successful
+        # focus receipt is a deliberately malformed tabs reply; timeout has its own notice.
+        other_warnings = []
+        for reply in ("focus", "timeout"):
+            replies.write_text(f"{reply} focus")
+            open_palette()
+            other_warnings.append(eventually("comparison warning for " + reply, warning))
+            run("wtype", "-k", "Escape")
+            eventually("comparison palette closed", lambda: not stile("get", "state")["exclusive_layer_focus"])
+
+        replies.write_text("oversized-tabs focus")
+        offset = calls.stat().st_size
+        open_palette()
+        writer = runtime / "chrome-limit-writer"
+        pid, crossing = eventually("five-profile list crossing the 32 MiB limit",
+                                   lambda: writer.exists() and writer.read_text()).split()
+        eventually("oversized Chrome writer killed and reaped", lambda: not Path(f"/proc/{pid}").exists())
+        elapsed = time.monotonic() - float(crossing)
+        assert elapsed < 1.5, f"overproducing Chrome child survived the limit ({elapsed:.3f}s)"
+        size_warning = eventually("visible Chrome size-limit notice", warning)
+        assert all(different(size_warning, other) for other in other_warnings), (
+            "Chrome size-limit notice rendered as a malformed response or timeout")
+        switch(source, destination, "Windows", "v")
+        assert [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()] == [
+            {"args": ["tabs", "--json"]}], "unexpected status, retry, or other Chrome command"
+        print(f"Oversized Chrome list: one call; writer reaped {elapsed:.3f}s after crossing 32 MiB; "
+              "Stile delivered the next key.", flush=True)
+
     try:
         start("river", "-no-xwayland", "-c",
               'echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/display"')
@@ -363,9 +399,12 @@ def test(cue, runtime):
         exercise(second, first, "b", "j")
         hidden_dest = (output, 40, hidden, hidden_log)
         assert any(w["id"] == hidden and not w["visible"] for w in stile("get", "windows"))
+        open_palette()
         switch(second, hidden_dest, "Windows", "k")
+        open_palette()
         switch(hidden_dest, second, "Workspaces", "m")
         chrome(other)
+        chrome_overflow(second, hidden_dest)
     finally:
         if display is not None:
             display.disconnect()

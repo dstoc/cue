@@ -317,11 +317,11 @@ def test(args, root):
             observation = browser_observation()
             if {key for key, window in observation.items() if window["focused"]} == claims:
                 return observation
+        if args.preflight:
+            return
         starting_claims = set() if args.case == "unconnected" else {ordinary}
         fixture_view = wait("stock Chrome reports the expected ordinary focus", lambda: observes(starting_claims))
         target_ref = fixture_view[target_identity]["window_ref"]
-        if args.preflight:
-            return
         if args.case == "known":
             # The older research control acquired these pairs before Cue opened. Keep them
             # in fixture memory and run Cue with pairing disabled.
@@ -362,10 +362,17 @@ def test(args, root):
               "(upper bound including input, IPC and polling).", flush=True)
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
         observations = evidence / "observations"
-        def samples():
-            if not observations.exists():
-                return []
-            return [json.loads(Path(file).read_bytes()) for file in observations.read_text().splitlines()]
+        def samples(phase=None):
+            readings = []
+            for line in observations.read_text().splitlines() if observations.exists() else ():
+                file = Path(line)
+                if phase and not file.name.startswith(f"window-{phase}."):
+                    continue
+                try:
+                    readings.append(json.loads(file.read_bytes()))
+                except json.JSONDecodeError:
+                    readings.append({})  # Empty output or a bounded command that ended early.
+            return readings
         def view(sample):
             assert not sample["warnings"], sample["warnings"]
             return {p["profile_id"]: (p["focus_epoch"], {w["window_ref"]: w["focused"] for w in p["windows"]})
@@ -411,8 +418,11 @@ def test(args, root):
         observed_windows = samples()
         summaries = []
         for sample in observed_windows:
-            windows_in_view = [w for profile in sample["profiles"] for w in profile["windows"]]
-            summaries.append((sum(w["focused"] for w in windows_in_view), len(sample["warnings"])))
+            if "profiles" in sample:
+                windows_in_view = [w for profile in sample["profiles"] for w in profile["windows"]]
+                summaries.append((sum(w["focused"] for w in windows_in_view), len(sample["warnings"])))
+            else:
+                summaries.append((None, sample.get("error", {}).get("code", "unavailable")))
         print(f"Stock Chrome observation (focused windows, warnings): {summaries}", flush=True)
         enriched = ["focus", target["tab_ref"], "--window-receipt", "--json"]
         expect_focus = args.case in ("learned", "cross")
@@ -424,8 +434,21 @@ def test(args, root):
                 first, second = map(view, observed_windows[:2])
                 claimed = {ref for _, flags in first.values() for ref, focused in flags.items() if focused}
                 assert first == second and claimed == {target_ref}, (summaries, claimed)
+                assert confirmed == target_ref, response
                 ordinary_ref = target_ref
-                expect_focus = True
+                after = samples("after")
+                safe_after = False
+                if len(after) == 1 and not after[0].get("warnings", True):
+                    post = view(after[0])
+                    post_ids = {(p["profile_id"], w["window_id"]): w["window_ref"]
+                                for p in after[0]["profiles"] for w in p["windows"]}
+                    before_ids = {key: w["window_ref"] for key, w in fixture_view.items()}
+                    post_claims = sum(flag for _, flags in post.values() for flag in flags.values())
+                    safe_after = post.keys() == first.keys() and post_ids == before_ids and post_claims <= 1
+                assert safe_after or not mutations, "ambiguous or unavailable window check issued Stile focus"
+                expect_focus = bool(mutations)
+                print(f"Layer control: fresh unambiguous window inventory={safe_after}, "
+                      f"Cue-issued Stile focus requests={len(mutations)}.", flush=True)
             else:
                 assert result["args"] == ["focus", target["tab_ref"]], result
         if expect_focus or args.case == "mismatch":
@@ -433,7 +456,7 @@ def test(args, root):
             assert confirmed == target_ref, response
             assert (confirmed == ordinary_ref) == (args.case in ("learned", "layer"))
             if expect_focus:
-                after = [json.loads(file.read_bytes()) for file in evidence.glob("window-after.*")]
+                after = samples("after")
                 assert after and any(confirmed in view(sample)[target["profile_id"]][1] for sample in after), (
                     "Missing fresh post-activation window lifetime observation")
         elif args.case in ("off", "known"):

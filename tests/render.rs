@@ -1,6 +1,7 @@
 use cairo::{Context, Format, ImageSurface};
 use cue::{
-    palette::{Action, Icon, Item, LoadError, Palette},
+    adapters::recent,
+    palette::{Action, Effect, Icon, Item, LoadError, Palette},
     render,
 };
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -343,4 +344,85 @@ fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
             p.move_selection(1);
         }
     }
+}
+
+#[test]
+fn compact_recent_scope_distinguishes_pending_empty_denied_and_partial_snapshots() {
+    const EMPTY: &str = "No recently closed tabs or windows";
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope("recent", recent::SCOPE, Icon::Tab, EMPTY);
+    palette.insert("recent");
+    for (case, status, fixture) in [
+        (
+            "empty",
+            0,
+            include_bytes!("fixtures/chromectl-v1/recent-empty.json").as_slice(),
+        ),
+        (
+            "denied",
+            1,
+            include_bytes!("fixtures/chromectl-v1/recent-permission-denied.json").as_slice(),
+        ),
+        (
+            "partial",
+            0,
+            include_bytes!("fixtures/chromectl-v1/recent-partial.json").as_slice(),
+        ),
+    ] {
+        let Effect::LoadScope(request) = palette.activate(false) else {
+            panic!("expected a fresh Recently Closed request");
+        };
+        if case == "empty" {
+            let pending = Frame::draw(&mut palette, 360, 224, 1.25, "recent-pending-125");
+            assert_eq!(pending.pixel(24, 73), 0xffc6dea8);
+            assert_eq!(render::row_at(&palette, 360, 224, 24.0, 73.0), None);
+            assert!(palette.empty_message().is_none());
+        }
+        let (items, notice) = match recent::list(Some(status), fixture) {
+            Ok(reply) => (Ok(reply.items), reply.notice),
+            Err(error) => (Err(LoadError::Unavailable), Some(recent::list_error(error))),
+        };
+        assert!(palette.finish_snapshot_with_notice(request, items, notice));
+        let frame = Frame::draw(&mut palette, 360, 224, 1.25, &format!("recent-{case}-125"));
+        let warning_ink = (42..57).any(|y| (20..340).any(|x| frame.pixel(x, y) == 0xffe5c693));
+        assert_eq!(warning_ink, case != "empty");
+        assert_eq!(frame.pixel(24, 73), 0xff242620, "settled loading bar");
+        if case == "partial" {
+            assert_eq!(palette.selected_title(), Some("Notebook"));
+            assert_eq!(frame.pixel(270, 96), 0xff455740);
+            assert!(palette.empty_message().is_none());
+        } else {
+            let has_body_text =
+                (86..110).any(|y| (22..336).any(|x| frame.pixel(x, y) != 0xff242620));
+            assert_eq!(has_body_text, case == "empty");
+            assert_eq!(palette.empty_message(), (case == "empty").then_some(EMPTY));
+        }
+        assert_eq!(palette.back(), Effect::CloseScope);
+    }
+}
+
+#[test]
+fn recent_previews_show_the_tab_url_and_the_windows_profile() {
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope(
+        "recent",
+        recent::SCOPE,
+        Icon::Tab,
+        "No recently closed entries",
+    );
+    palette.insert("Recently Closed");
+    let shortcut = Frame::draw(&mut palette, 840, 464, 1.25, "recent-shortcut-125");
+    let Effect::LoadScope(ticket) = palette.activate(false) else {
+        panic!("expected the Recently Closed scope")
+    };
+    let rows = recent::list(Some(0), include_bytes!("fixtures/chromectl-v1/recent.json")).unwrap();
+    palette.finish_snapshot(ticket, Ok(rows.items));
+    let tab = Frame::draw(&mut palette, 840, 464, 1.25, "recent-tab-125");
+    palette.move_selection(1);
+    let window = Frame::draw(&mut palette, 840, 464, 1.25, "recent-window-125");
+    let has_detail =
+        |frame: &Frame, y| (y..y + 17).any(|y| (494..800).any(|x| frame.pixel(x, y) == 0xffacafa2));
+    assert!(!has_detail(&shortcut, 163));
+    assert!(has_detail(&tab, 163) && has_detail(&tab, 186));
+    assert!(has_detail(&window, 163) && !has_detail(&window, 186));
 }

@@ -28,6 +28,7 @@ pub struct ProfileWarning {
 pub enum WarningCode {
     Timeout,
     NotConnected,
+    PermissionDenied,
     Unavailable,
     WindowFocusFailed,
     #[serde(other)]
@@ -98,7 +99,7 @@ struct Problem {
     _message: String,
 }
 
-fn result<T: DeserializeOwned>(status: Option<i32>, bytes: &[u8]) -> Result<T, Error> {
+pub(super) fn result<T: DeserializeOwned>(status: Option<i32>, bytes: &[u8]) -> Result<T, Error> {
     let success = match status {
         Some(0) => true,
         Some(1) => false,
@@ -120,6 +121,7 @@ fn result<T: DeserializeOwned>(status: Option<i32>, bytes: &[u8]) -> Result<T, E
                 serde_json::from_value(error).map_err(|_| Error::InvalidResponse)?;
             Err(match problem.code.as_str() {
                 "not_connected" => Error::NotConnected,
+                "permission_denied" => Error::PermissionDenied,
                 "stale_target" => Error::StaleTarget,
                 "timeout" => Error::TimedOut,
                 _ => Error::Unavailable,

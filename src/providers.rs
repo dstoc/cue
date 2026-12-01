@@ -12,7 +12,7 @@ use std::{
 use crate::pairing::Candidate;
 use calloop::channel::{self, Channel};
 use cue::{
-    adapters::{Error, chrome, richclip},
+    adapters::{Error, chrome, recent, richclip},
     command::{CommandError, capture},
     palette::{Icon, Item, LoadError},
     stile,
@@ -69,12 +69,14 @@ fn richclip_command(args: &[&str], limit: usize, cancel: &AtomicBool) -> Result<
 }
 
 pub const CLIPBOARD: &str = "clipboard";
+pub const RECENT: &str = "recent";
 
 #[derive(Clone, Copy)]
 pub enum Source {
     Stile(stile::Source),
     Chrome,
     Clipboard,
+    Recent,
 }
 
 pub struct Snapshot {
@@ -83,6 +85,7 @@ pub struct Snapshot {
 }
 
 impl Source {
+    /// Start these providers when Cue opens. Recent is loaded on entry to its scope.
     pub const ALL: [Self; 4] = [
         Self::Stile(stile::Source::Windows),
         Self::Stile(stile::Source::Workspaces),
@@ -95,6 +98,7 @@ impl Source {
             Self::Stile(source) => source.provider(),
             Self::Chrome => "chrome",
             Self::Clipboard => CLIPBOARD,
+            Self::Recent => RECENT,
         }
     }
 
@@ -109,6 +113,7 @@ impl Source {
                 Self::Stile(_) => None,
                 Self::Chrome => Some(chrome::load_error(error)),
                 Self::Clipboard => Some(richclip::load_error(error)),
+                Self::Recent => Some(recent::list_error(error)),
             },
         }
     }
@@ -145,12 +150,24 @@ impl Source {
                     Err(error) => self.failed(error),
                 }
             }
+            Self::Recent => {
+                match chromectl(&recent::LIST_ARGS, 32 * 1024 * 1024, cancel)
+                    .and_then(|out| recent::list(out.status.code(), &out.stdout))
+                {
+                    Ok(list) => Snapshot {
+                        rows: Ok(list.items),
+                        notice: list.notice,
+                    },
+                    Err(error) => self.failed(error),
+                }
+            }
         };
         let icon = match self {
             Source::Stile(stile::Source::Windows) => Icon::Window,
             Source::Stile(stile::Source::Workspaces) => Icon::Workspace,
             Source::Chrome => Icon::Tab,
             Source::Clipboard => Icon::Clipboard,
+            Source::Recent => return snapshot, // Each entry has a tab or window icon.
         };
         if let Ok(items) = &mut snapshot.rows {
             for item in items {
@@ -199,6 +216,13 @@ impl Source {
                     .map_err(chrome::focus_error)
             }
             Self::Clipboard => Err("clipboard items cannot be focused"),
+            Self::Recent => {
+                let args = recent::restore_args(id).map_err(recent::restore_error)?;
+                let out = chromectl(&args, 64 * 1024, &cancelled).map_err(recent::restore_error)?;
+                recent::restored(id, out.status.code(), &out.stdout)
+                    .map(|()| None)
+                    .map_err(recent::restore_error)
+            }
         }
     }
 }
@@ -251,12 +275,68 @@ impl Drop for Jobs {
     }
 }
 
+/// A selected image has two phases. Dismissal waits for the CLI to be reaped,
+/// but a read from the user's cache filesystem must never hold up a handoff.
+pub struct ThumbnailJob {
+    cancel: Arc<AtomicBool>,
+    producer_done: std::sync::mpsc::Receiver<()>,
+}
+
+impl ThumbnailJob {
+    pub fn start(id: String) -> (Self, Channel<Option<cairo::ImageSurfaceDataOwned>>) {
+        let (finished, producer_done) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = channel::channel();
+        let job = Self {
+            cancel: Arc::default(),
+            producer_done,
+        };
+        let cancel = job.cancel.clone();
+        let _ = thread::Builder::new()
+            .name("cue-thumbnail".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let output = richclip_command(&["thumbnail", &id], 4096, &cancel);
+                drop(finished);
+                let current =
+                    || !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline;
+                let image = output
+                    .ok()
+                    .filter(|out| out.status.success() && current())
+                    .and_then(|out| {
+                        richclip::thumbnail::read(
+                            &richclip::thumbnail::cache_root()?,
+                            &id,
+                            &out.stdout,
+                        )
+                    })
+                    .filter(|_| current());
+                let _ = tx.send(image);
+            });
+        (job, rx)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ThumbnailJob {
+    fn drop(&mut self) {
+        self.cancel();
+        // Sender closure also covers thread spawn failure and an early return.
+        let _ = self.producer_done.recv();
+    }
+}
+
 pub fn activate(
     provider: &str,
     id: &str,
     action: &str,
     candidate: Option<Candidate>,
 ) -> Result<Option<&'static str>, &'static str> {
+    if provider == RECENT && action == "restore" {
+        return Source::Recent.activate(id, action, None);
+    }
     Source::ALL
         .into_iter()
         .find(|source| {

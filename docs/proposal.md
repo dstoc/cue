@@ -72,6 +72,7 @@ Bundles may supply an initial search query, enabling context-sensitive navigatio
 Some results change the search scope instead of executing a terminal action. Scope shortcuts appear as ordinary searchable entries in the top-level results.
 
 - **Chrome Tabs** narrows the list to Chrome tab results.
+- **Recently Closed** opens a fresh list of local Chrome tabs and windows from profiles that opted in. Global search exposes the shortcut. Closed entries are searchable inside the scope.
 - **Chrome on SL4** narrows the list to tabs reported for that device. The Chrome provider supplies device entries from the sessions available through `chromectl`. A synced tab can be opened locally; the palette does not focus a window on another device.
 - **Windows** narrows the list to Stile windows.
 - **Workspaces** narrows the list to Stile workspaces.
@@ -137,9 +138,17 @@ Cue releases its overlay before activating the exact tab once. The receipt ident
 
 Pairing is best effort. Chrome and Stile have independent event streams and can describe different sets of windows. An inference can choose the wrong Chrome window. A nonexclusive layer can receive keys while Stile and Chrome still identify the underlying browser window as focused. Cue cannot distinguish that case from ordinary focus using these interfaces. Incomplete or contradictory readings suppress the extra Stile request. Observations expire after 15 seconds or when Cue exits. `CUE_CHROME_PAIRING=0` disables pairing. [chromectl window contract](https://github.com/dstoc/chromectl/blob/8a74690a0b5a6b81f44373316697c738e9115f62/docs/cli-v1.md#observe-normal-browser-windows)
 
+### Recently closed Chrome tabs and windows
+
+On entry to **Recently Closed**, run `chromectl recent --json` once and filter its snapshot as the user types. Keep accessible entries when another profile returns a warning. Distinguish an enabled profile with no entries from a profile that has not granted access. The user manages access in the chromectl extension for each profile. Leaving the scope discards the snapshot.
+
+Enter on a selected entry releases Cue's exclusive focus and runs `chromectl restore SESSION_REF` once. Use the session reference from that row and verify Chrome restored the selected kind (tab or window). A timeout can leave the outcome unknown. Restore returns no window identifier or keyboard-focus receipt. [Producer contract](https://github.com/dstoc/chromectl/blob/f0a2ccb49dd582c005fc1c74330cf865b1dd96df/docs/cli-v1.md#list-and-restore-recently-closed-entries)
+
 ### Clipboard history
 
-The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Do not fetch clipboard data or thumbnails to generate these details.
+The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Build these details from the list response.
+
+When the detail pane has room and a selected clipboard entry offers PNG, WebP, JPEG, or BMP, run `richclip thumbnail ID` in the background. Richclip writes a PNG under its configured cache and prints the path. Accept only the selected ID’s regular file under the cache’s `thumbs` directory. Bound command output to 4 KiB and the command deadline to two seconds. Accept up to 1 MiB of PNG data and at most 256 pixels on either edge. Keep one request in flight. Discard superseded results and the previous image when the selection changes or the detail pane closes. Keep the MIME details available when a preview fails. Cue does not read source clipboard data, follow thumbnail paths from the list, or write a thumbnail cache.
 
 Pressing Enter on an item runs `richclip restore <id>`. Close the palette after a successful restore. The item becomes the current clipboard; the user pastes it normally. Do not synthesize a paste, duplicate the history, or write clipboard contents to palette logs or disk. If richclip is missing, the restore daemon is unavailable, or the item no longer exists, report an error in the palette without affecting other providers.
 

@@ -70,9 +70,11 @@ def write_probe(path, binary, evidence):
 import json, pathlib, subprocess, sys
 args = sys.argv[1:]
 focus = len(args) > 1 and args[0] == "focus"
+sessions = args[:1] in (["recent"], ["restore"])
 if focus:
     with (pathlib.Path({str(evidence)!r}) / "focus-refs").open("a") as trace:
         print(json.dumps(args[1]), file=trace)
+if focus or sessions:
     state = subprocess.run(["stile", "get", "state"], capture_output=True, timeout=3)
     exclusive = json.loads(state.stdout)["result"]["exclusive_layer_focus"]
 result = subprocess.run([{str(binary)!r}, *args], capture_output=True, timeout=5)
@@ -85,6 +87,15 @@ if focus or args == ["tabs", "--json"]:
     temp = dest.with_suffix(".new")
     temp.write_text(json.dumps(record))
     temp.replace(dest)
+if sessions:
+    payload = json.loads(result.stdout)
+    record = {{"args": args, "exclusive": exclusive, "exit": result.returncode,
+               "error": payload.get("error", {{}}).get("code"), "warnings": [
+                   [w["profile_id"], w["code"]] for w in payload.get("warnings", [])]}}
+    if args[0] == "restore":
+        record["receipt"] = payload
+    with (pathlib.Path({str(evidence)!r}) / "sessions").open("a") as trace:
+        print(json.dumps(record), file=trace)
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
@@ -255,6 +266,10 @@ def test(args, root):
         source_output, target_output = wait("two River outputs", outputs)
         initial_workspaces = {o["name"]: o["visible_workspace"] for o in (source_output, target_output)}
         start("wtype", "-", stdin=subprocess.PIPE)
+        if args.recent_sessions:
+            from chrome_recent import exercise
+            exercise(args, root, binary, runtime, evidence, exit_file, children, run, stile)
+            return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
         target_window = browser("target-profile", names, target_output)
@@ -545,6 +560,8 @@ if __name__ == "__main__":
     parser.add_argument("--shared", type=Path, default=None)
     parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected"),
                         default="cross")
+    parser.add_argument("--recent-sessions", type=Path,
+                        help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")
     parser.add_argument("--strict-key-delivery", action="store_true",
                         help="Require the compositor to deliver keys to the newly activated tab.")
     parser.add_argument("--preflight", action="store_true",

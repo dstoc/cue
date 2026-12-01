@@ -1,4 +1,5 @@
 pub mod chrome;
+pub mod recent;
 pub mod richclip;
 
 /// Only fixed error categories cross from the child process into Cue.
@@ -6,6 +7,7 @@ pub mod richclip;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     NotConnected,
+    PermissionDenied,
     TimedOut,
     Unavailable,
     StaleTarget,
@@ -18,6 +20,7 @@ impl Error {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotConnected => "No Chrome profile is connected.",
+            Self::PermissionDenied => "Chrome denied access for this profile.",
             Self::TimedOut => "The provider did not answer in time.",
             Self::Unavailable => "The provider is unavailable.",
             Self::StaleTarget => "The selected item is no longer available.",

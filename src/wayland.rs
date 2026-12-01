@@ -9,8 +9,8 @@ use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
 use cue::{
-    adapters::{Error as AdapterError, richclip},
-    palette::{Effect, Palette},
+    adapters::{Error as AdapterError, recent, richclip},
+    palette::{Effect, Icon, Palette, Ticket},
     render,
 };
 use smithay_client_toolkit::{
@@ -64,6 +64,13 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
     request_available_size(&layer);
 
     let mut queries = Jobs::default();
+    let mut palette = Palette::empty();
+    palette.add_on_demand_scope(
+        Source::Recent.id(),
+        recent::SCOPE,
+        Icon::Tab,
+        "No recently closed tabs or windows",
+    );
     let mut overlay = Overlay {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -75,13 +82,15 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
         layer,
         scale,
         opened,
-        palette: Palette::empty(),
+        palette,
         size: None,
+        thumbnail: Thumbnail::default(),
         dirty: true,
         awaiting_frame: false,
         exit: None,
         input_error: None,
         restore: None,
+        recent: None,
     };
     WaylandSource::new(conn.clone(), queue)
         .insert(events.handle())
@@ -89,19 +98,7 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
 
     for source in Source::ALL {
         let ticket = overlay.palette.start_snapshot(source.id());
-        events
-            .handle()
-            .insert_source(queries.snapshot(source), move |event, _, overlay| {
-                let result = match event {
-                    channel::Event::Msg(result) => result,
-                    channel::Event::Closed => source.unavailable(),
-                };
-                overlay.dirty |=
-                    overlay
-                        .palette
-                        .finish_snapshot_with_notice(ticket, result.rows, result.notice);
-            })
-            .map_err(|e| e.error)?;
+        overlay.watch_snapshot(source, ticket, &mut queries)?;
     }
 
     let terminal = loop {
@@ -112,6 +109,7 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
         if let Some(effect) = overlay.exit.take() {
             break effect;
         }
+        overlay.update_thumbnail();
         if overlay.dirty
             && !overlay.awaiting_frame
             && let Some((width, height)) = overlay.size
@@ -133,6 +131,14 @@ fn request_available_size(layer: &LayerSurface) {
     layer.commit();
 }
 
+#[derive(Default)]
+struct Thumbnail {
+    selected: Option<String>,
+    image: Option<ImageSurface>,
+    pending: bool,
+    worker: Option<crate::providers::ThumbnailJob>,
+}
+
 struct Overlay {
     registry: RegistryState,
     outputs: OutputState,
@@ -144,6 +150,7 @@ struct Overlay {
     scale: Scale,
     layer: LayerSurface,
     palette: Palette,
+    thumbnail: Thumbnail,
     size: Option<(u32, u32)>,
     dirty: bool,
     awaiting_frame: bool,
@@ -151,12 +158,55 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
+    recent: Option<(RegistrationToken, Jobs)>,
 }
 
 impl Overlay {
+    fn watch_snapshot(
+        &self,
+        source: Source,
+        ticket: Ticket,
+        jobs: &mut Jobs,
+    ) -> Result<RegistrationToken> {
+        Ok(self
+            .handle
+            .insert_source(jobs.snapshot(source), move |event, _, overlay| {
+                let result = match event {
+                    channel::Event::Msg(result) => result,
+                    channel::Event::Closed => source.unavailable(),
+                };
+                overlay.dirty |=
+                    overlay
+                        .palette
+                        .finish_snapshot_with_notice(ticket, result.rows, result.notice);
+            })
+            .map_err(|e| e.error)?)
+    }
+
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::Stay => {}
+            Effect::LoadScope(ticket) => {
+                let mut job = Jobs::default();
+                let source = Source::Recent;
+                match self.watch_snapshot(source, ticket, &mut job) {
+                    Ok(token) => self.recent = Some((token, job)),
+                    Err(_) => {
+                        let failure = source.unavailable();
+                        self.palette.finish_snapshot_with_notice(
+                            ticket,
+                            failure.rows,
+                            failure.notice,
+                        );
+                    }
+                }
+            }
+            Effect::CloseScope => {
+                if let Some((token, job)) = self.recent.take() {
+                    self.handle.remove(token);
+                    drop(job);
+                }
+            }
             Effect::Run {
                 provider: CLIPBOARD,
                 id,
@@ -213,6 +263,52 @@ impl Overlay {
         }
     }
 
+    fn update_thumbnail(&mut self) {
+        let target = self
+            .size
+            .filter(|&(w, h)| render::has_thumbnail_space(w, h))
+            .and_then(|_| self.palette.selected_result())
+            .filter(|(source, _)| *source == CLIPBOARD)
+            .and_then(|(_, item)| richclip::thumbnail::target(item));
+        if self.thumbnail.selected.as_deref() != target {
+            self.thumbnail.selected = target.map(str::to_owned);
+            self.thumbnail.image = None;
+            self.thumbnail.pending = target.is_some();
+            self.dirty = true;
+            if let Some(job) = &self.thumbnail.worker {
+                // Reap off the input path. The latest selection starts after this worker closes.
+                job.cancel();
+            }
+        }
+        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
+            return;
+        }
+        self.thumbnail.pending = false;
+        let Some(id) = self.thumbnail.selected.clone() else {
+            return;
+        };
+        let (job, reply) = crate::providers::ThumbnailJob::start(id.clone());
+        if self
+            .handle
+            .insert_source(reply, move |event, _, overlay| match event {
+                channel::Event::Msg(image) => {
+                    if !overlay.thumbnail.pending
+                        && overlay.thumbnail.selected.as_ref() == Some(&id)
+                    {
+                        overlay.thumbnail.image = image.map(|image| image.into_inner());
+                        overlay.dirty = true;
+                    }
+                }
+                channel::Event::Closed => {
+                    overlay.thumbnail.worker.take();
+                }
+            })
+            .is_ok()
+        {
+            self.thumbnail.worker = Some(job);
+        }
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) -> Result<()> {
         let surface = self.layer.wl_surface();
         let (px_width, px_height) = self.scale.configure(surface, width, height)?;
@@ -222,12 +318,13 @@ impl Overlay {
             f64::from(px_width) / f64::from(width),
             f64::from(px_height) / f64::from(height),
         );
-        render::draw(
+        render::draw_with_thumbnail(
             &context,
             &self.palette,
             width,
             height,
             self.opened.elapsed(),
+            self.thumbnail.image.as_ref(),
         )?;
         drop(context);
         let (buffer, canvas) = self.pool.create_buffer(

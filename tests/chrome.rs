@@ -33,6 +33,22 @@ fn chrome_uses_recency_and_keeps_same_numbered_tabs_from_distinct_connections() 
 }
 
 #[test]
+fn oversized_tab_snapshot_has_a_specific_palette_notice() {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("chrome");
+    palette.finish_snapshot_with_notice(
+        ticket,
+        Err(cue::palette::LoadError::Unavailable),
+        Some(chrome::load_error(Error::TooLarge)),
+    );
+    assert_eq!(
+        palette.notices().collect::<Vec<_>>(),
+        ["Chrome returned too much tab data to load."]
+    );
+    assert!(!palette.loading());
+}
+
+#[test]
 fn chrome_passes_the_unmodified_reference_from_the_chosen_search_result() {
     let mut data: Value = serde_json::from_slice(TABS).unwrap();
     let reference = "tab:scope reference . 123; $(unused)";

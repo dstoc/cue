@@ -207,3 +207,44 @@ fn scoped_search_shows_the_scope_and_selected_item_metadata() {
     assert!(has_text(494, 720, 164, 178, 0xffacafa2), "preview URL");
     assert!(has_text(494, 660, 187, 201, 0xffacafa2), "preview profile");
 }
+
+#[test]
+fn compact_and_wide_headers_show_partial_results_without_covering_rows() {
+    let mut palette = Palette::empty();
+    let items = || {
+        (1..=8)
+            .map(|i| {
+                Item::new(
+                    i.to_string(),
+                    format!("Open tab {i}"),
+                    "Chrome Tabs",
+                    Action::Dismiss,
+                )
+            })
+            .collect()
+    };
+    for (width, size) in [(360, "compact"), (840, "wide")] {
+        let initial = palette.start_snapshot("chrome");
+        palette.finish_snapshot(initial, Ok(items()));
+        let before = Frame::draw(&mut palette, width, 224, 1.0, &format!("{size}-clean"));
+        let refresh = palette.start_snapshot("chrome");
+        palette.finish_snapshot_with_notice(
+            refresh,
+            Ok(items()),
+            Some("Some Chrome profiles are unavailable."),
+        );
+        let after = Frame::draw(&mut palette, width, 224, 1.0, &format!("{size}-partial"));
+        assert!((42..57).any(|y| (19..width - 19).any(|x| after.pixel(x, y) == 0xffe5c693)));
+        assert!(
+            (33..42).all(|y| (134..159).all(|x| after.pixel(x, y) == 0xff242620)),
+            "the area between the field and its notice should be clear"
+        );
+        assert_eq!(
+            before.pixels[64 * before.stride..],
+            after.pixels[64 * after.stride..]
+        );
+        assert_eq!(palette.selected_title(), Some("Open tab 1"));
+        assert_eq!(palette.visible_rows().count(), 3);
+        assert_eq!(render::row_at(&palette, width, 224, 24.0, 53.0), None);
+    }
+}

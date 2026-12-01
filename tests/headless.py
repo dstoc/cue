@@ -24,10 +24,14 @@ def eventually(description, probe):
     raise AssertionError(f"timed out waiting for {description}")
 
 
-def color_bounds(image, color):
+def color_mask(image, color):
     channels = ImageChops.difference(image, Image.new("RGB", image.size, color)).split()
     distance = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    return distance.point([255] + [0] * 255).getbbox()
+    return distance.point([255] + [0] * 255)
+
+
+def color_bounds(image, color):
+    return color_mask(image, color).getbbox()
 
 
 def different(left, right):
@@ -40,6 +44,18 @@ def test(cue, runtime):
         env.pop(name, None)
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(runtime), LANG="C.UTF-8",
                WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_HEADLESS_OUTPUTS="2")
+    for name in ("XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS"):
+        directory = runtime / name.lower()
+        directory.mkdir()
+        env[name] = str(directory)
+    commands = runtime / "bin"
+    commands.mkdir()
+    (commands / "chromectl").symlink_to(Path(__file__).with_name("fake_chromectl.py").resolve())
+    env["PATH"] = str(commands) + os.pathsep + env["PATH"]
+    replies = runtime / "chrome-replies"
+    replies.write_text("tabs focus")
+    calls = runtime / "chrome-calls"
+    calls.touch()
     children = []
     display = None
 
@@ -214,7 +230,6 @@ def test(cue, runtime):
     def switch(source, dest, scope, marker):
         output, _, _, source_log = source
         other, workspace, window, dest_log = dest
-        open_palette()
 
         # Windows match their app ID globally. Workspaces match their output name.
         query = "wev" if scope == "Windows" else other
@@ -234,8 +249,11 @@ def test(cue, runtime):
         run("wtype", "-k", "Return")
         eventually("exclusive focus released before key delivery", lambda:
                    not stile("get", "state")["exclusive_layer_focus"])
-        eventually("Stile focused the destination", lambda:
-                   stile("get", "focused")["window"]["id"] == window)
+        def at_destination():
+            focus = stile("get", "focused")
+            return (focus["output"] == other and focus["workspace"] == workspace
+                    and (focus.get("window") or {}).get("id") == window)
+        eventually("Stile focused the destination window and workspace", at_destination)
 
         # Each marker is new for this switch. Only its destination may receive it.
         assert not key_reached(dest_log, marker) and not key_reached(source_log, marker)
@@ -244,6 +262,89 @@ def test(cue, runtime):
         assert all(not key_reached(log, marker) for log in runtime.glob("receiver-*")
                    if log != dest_log)
         print(f"{scope}: {other} received {marker} after Cue released focus on {output}.", flush=True)
+
+    def chrome(output):
+        fixture = Path(__file__).parent / "fixtures" / "chromectl-v1" / "tabs-partial.json"
+        tab = json.loads(fixture.read_bytes())["tabs"][0]
+        warning_ink = "#e5c693"
+
+        def snapshot(reply, focus, query):
+            replies.write_text(f"{reply} {focus}")
+            offset = calls.stat().st_size
+            proc = start(cue, stderr=subprocess.PIPE)
+            eventually("Cue acquired keyboard for Chrome search", lambda:
+                       stile("get", "state")["exclusive_layer_focus"])
+            run("wtype", query)
+            image = eventually(f"selected {query}", lambda: selected_frame(output))
+            return proc, offset, image
+
+        for reply, focus, code, diagnostic in (
+            ("tabs", "focus", 0, b""),
+            ("tabs-partial", "focus-partial", 0,
+             b"cue: Chrome activated the tab. The window focus request failed."),
+            ("tabs-partial", "stale_target", 1, b"cue: The selected item is no longer available."),
+        ):
+            scoped = focus == "stale_target"
+            proc, offset, image = snapshot(reply, focus, "Chrome Tabs" if scoped else tab["title"])
+            if scoped:
+                run("wtype", "-k", "Return", tab["title"])
+                image = eventually("filtered the Chrome Tabs scope", lambda: selected_frame(output, image))
+            assert bool(color_bounds(image, warning_ink)) == (reply == "tabs-partial")
+            run("wtype", "-k", "Return")
+            _, stderr = proc.communicate(timeout=5)
+            assert (proc.returncode, stderr.strip()) == (code, diagnostic)
+            assert not stile("get", "state")["exclusive_layer_focus"]
+            invocations = [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()]
+            assert invocations == [
+                {"args": ["tabs", "--json"]},
+                {"args": ["focus", tab["tab_ref"]], "exclusive": False},
+            ], invocations
+
+        proc, offset, image = snapshot("not_connected", "focus", "Windows")
+        eventually("Chrome list failure is visible with usable Stile results", lambda:
+                   color_bounds(frame(output), warning_ink))
+        run("wtype", "-k", "Return")
+        eventually("Stile remains usable after a fatal Chrome list reply",
+                   lambda: selected_frame(output, image))
+        run("wtype", "-k", "Escape", "-k", "Escape")
+        assert proc.wait(timeout=5) == 0
+        assert [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()] == [
+            {"args": ["tabs", "--json"]}]
+        print("Synthetic chromectl: full and partial snapshots, focus after release, stale reference,"
+              " and a disconnected provider passed.", flush=True)
+
+    def chrome_overflow(source, destination):
+        def warning():
+            mask = color_mask(frame(source[0]), "#e5c693")
+            return mask if mask.getbbox() else None
+
+        # Compare rendered glyphs on this output, independent of its fonts. A successful
+        # focus receipt is a deliberately malformed tabs reply; timeout has its own notice.
+        other_warnings = []
+        for reply in ("focus", "timeout"):
+            replies.write_text(f"{reply} focus")
+            open_palette()
+            other_warnings.append(eventually("comparison warning for " + reply, warning))
+            run("wtype", "-k", "Escape")
+            eventually("comparison palette closed", lambda: not stile("get", "state")["exclusive_layer_focus"])
+
+        replies.write_text("oversized-tabs focus")
+        offset = calls.stat().st_size
+        open_palette()
+        writer = runtime / "chrome-limit-writer"
+        pid, crossing = eventually("five-profile list crossing the 32 MiB limit",
+                                   lambda: writer.exists() and writer.read_text()).split()
+        eventually("oversized Chrome writer killed and reaped", lambda: not Path(f"/proc/{pid}").exists())
+        elapsed = time.monotonic() - float(crossing)
+        assert elapsed < 1.5, f"overproducing Chrome child survived the limit ({elapsed:.3f}s)"
+        size_warning = eventually("visible Chrome size-limit notice", warning)
+        assert all(different(size_warning, other) for other in other_warnings), (
+            "Chrome size-limit notice rendered as a malformed response or timeout")
+        switch(source, destination, "Windows", "v")
+        assert [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()] == [
+            {"args": ["tabs", "--json"]}], "unexpected status, retry, or other Chrome command"
+        print(f"Oversized Chrome list: one call; writer reaped {elapsed:.3f}s after crossing 32 MiB; "
+              "Stile delivered the next key.", flush=True)
 
     try:
         start("river", "-no-xwayland", "-c",
@@ -265,12 +366,15 @@ def test(cue, runtime):
 
         # Keep a keyboard attached between individual wtype commands.
         start("wtype", "-", stdin=subprocess.PIPE)
-        # A client keeps each extra workspace allocated. Their workspace numbers
-        # distinguish the window subtitles and put more rows in Cue than fit.
-        for workspace in (30, 33, 34, 35, 36, 37, 38, 39, 40):
-            receiver(workspace)
         original, source_log = receiver(source["visible_workspace"])
         neighbor, peer_log = receiver(peer["visible_workspace"])
+        # Extra clients keep workspaces allocated on the first head. Their numbers
+        # distinguish window subtitles and put more rows in Cue than fit.
+        stile("--no-warp", "focus", "--window", original)
+        for workspace in (30, 33, 34, 35, 36, 37, 38, 39):
+            receiver(workspace)
+        hidden, hidden_log = receiver(40)
+        stile("--no-warp", "focus", "--window", original)
         # A headless seat has no pointer until a virtual device attaches. Keep the
         # connection open throughout the test so real wl_pointer events reach wev.
         run("pywayland-scanner", "-o", runtime / "protocols", "-i",
@@ -293,8 +397,14 @@ def test(cue, runtime):
         second = (other, peer["visible_workspace"], neighbor, peer_log)
         exercise(first, second, "q", "z")
         exercise(second, first, "b", "j")
-        switch(second, first, "Windows", "k")
-        switch(first, second, "Workspaces", "m")
+        hidden_dest = (output, 40, hidden, hidden_log)
+        assert any(w["id"] == hidden and not w["visible"] for w in stile("get", "windows"))
+        open_palette()
+        switch(second, hidden_dest, "Windows", "k")
+        open_palette()
+        switch(hidden_dest, second, "Workspaces", "m")
+        chrome(other)
+        chrome_overflow(second, hidden_dest)
     finally:
         if display is not None:
             display.disconnect()

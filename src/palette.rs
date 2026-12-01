@@ -72,6 +72,7 @@ pub enum LoadError {
 struct Snapshot {
     pending: Option<Ticket>,
     items: Vec<Item>,
+    notice: Option<&'static str>,
 }
 
 #[derive(Default, PartialEq)]
@@ -129,13 +130,26 @@ impl Palette {
             provider,
             generation: self.generation,
         };
-        self.sources.entry(provider).or_default().pending = Some(ticket);
+        let source = self.sources.entry(provider).or_default();
+        source.pending = Some(ticket);
+        source.notice = None;
         ticket
     }
 
     /// A reply, timeout, or failure settles its ticket once. A later reply for
     /// an older request cannot clear or replace a newer snapshot.
     pub fn finish_snapshot(&mut self, ticket: Ticket, rows: Result<Vec<Item>, LoadError>) -> bool {
+        self.finish_snapshot_with_notice(ticket, rows, None)
+    }
+
+    /// A provider can report partial results or a failure with a fixed display message.
+    /// Raw output from the provider must not enter the notice.
+    pub fn finish_snapshot_with_notice(
+        &mut self,
+        ticket: Ticket,
+        rows: Result<Vec<Item>, LoadError>,
+        notice: Option<&'static str>,
+    ) -> bool {
         let selected = self.selected_key();
         let Some(source) = self.sources.get_mut(ticket.provider) else {
             return false;
@@ -144,6 +158,7 @@ impl Palette {
             return false;
         }
         source.pending = None;
+        source.notice = notice;
         let mut ids = HashSet::new();
         source.items = rows
             .unwrap_or_default()
@@ -152,6 +167,16 @@ impl Palette {
             .collect();
         self.refresh(selected);
         true
+    }
+
+    pub fn notices(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.sources
+            .iter()
+            .filter_map(|(provider, source)| match &self.frame.scope {
+                Scope::Global => source.notice,
+                Scope::Provider(current, _) if current == provider => source.notice,
+                _ => None,
+            })
     }
 
     pub fn loading(&self) -> bool {

@@ -134,6 +134,18 @@ fn distinguishes_empty_enabled_partial_permission_and_all_off() {
 }
 
 #[test]
+fn oversized_recent_snapshots_have_a_size_specific_notice() {
+    assert_eq!(
+        recent::list_error(Error::TooLarge),
+        "Recently Closed data is too large to load."
+    );
+    assert_ne!(
+        recent::list_error(Error::TooLarge),
+        recent::list_error(Error::InvalidResponse)
+    );
+}
+
+#[test]
 fn rejects_conflicting_exit_statuses_and_handles_unknown_restore_outcomes() {
     let id = &recent::list(Some(0), RECENT).unwrap().items[0].id;
     for (bytes, error) in [

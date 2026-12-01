@@ -397,6 +397,7 @@ def test(cue, runtime):
 
         timeout = b"cue: Chrome did not answer in time. The entry may already have been restored."
         stale = b"cue: That recently closed entry is no longer available."
+        malformed_warning = None
         for snapshot, reply, kind, error in (
             ("recent-mixed-permission", "restore-tab", "tab", b""),
             ("recent-empty", "restore-window", "window", b""),
@@ -405,8 +406,12 @@ def test(cue, runtime):
             ("recent", "hang", "tab", timeout),
             ("recent-permission-denied", "unsupported", None, b""),
             ("unsupported", "unsupported", None, b""),
+            ("focus", "unsupported", None, b""),  # Valid focus receipt, invalid Recent listing.
+            ("oversized-recent", "unsupported", None, b""),
         ):
             recent_replies.write_text(f"{snapshot} {reply}")
+            if snapshot == "oversized-recent":
+                clip_replies.write_text("ok ok")
             offset = calls.stat().st_size
             def seen():
                 return [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()]
@@ -447,9 +452,26 @@ def test(cue, runtime):
             if kind is None:
                 eventually("unavailable Recent scope", lambda: warning() and not selected())
                 assert not empty(), "An unavailable scope must not announce an empty history"
+                if snapshot == "focus":
+                    malformed_warning = color_mask(frame(output), "#e5c693")
+                if snapshot == "oversized-recent":
+                    assert malformed_warning is not None
+                    assert different(color_mask(frame(output), "#e5c693"), malformed_warning), (
+                        "Oversized Recently Closed data rendered as a malformed response")
+                    pid = int((runtime / "recent-overflow-pid").read_text())
+                    assert not Path(f"/proc/{pid}").exists(), "overflow producer still running"
+                    run("wtype", "Oversized fixture entry")
+                    assert not selected() and warning(), "an incomplete Recent snapshot became searchable"
                 run("wtype", "-k", "Escape")
                 change_query(shortcut, "~")
                 eventually("left Recently Closed warning behind", lambda: empty() and not warning())
+                if snapshot == "oversized-recent":
+                    workspace = stile("get", "focused")["workspace"]
+                    for query in (f"Workspace {workspace}", "Synthetic note"):
+                        change_query("~", query)
+                        eventually(f"{query} available after Recent overflow", selected)
+                        change_query(query, "~")
+                        eventually("cleared the provider match", empty)
                 change_query("~", live["title"])
                 eventually("live tab remains usable", selected)
                 action = ["focus", live["tab_ref"]]
@@ -467,8 +489,8 @@ def test(cue, runtime):
             assert (proc.returncode, stderr.strip()) == (int(bool(error)), error)
             assert not stile("get", "state")["exclusive_layer_focus"]
             assert seen() == [*expected, {"args": action, "exclusive": False}], seen()
-        print("Synthetic chromectl Recent: explicit scope and refresh, partial access, empty and "
-              "unavailable lists, tab/window restore after release, and no repeat after stale or timeout.",
+        print("Synthetic chromectl Recent: explicit scope and refresh, partial access, empty, "
+              "unavailable and oversized lists, tab/window restore after release, and no repeat after stale or timeout.",
               flush=True)
 
     def clipboard(output, receiver_log):

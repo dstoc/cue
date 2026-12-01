@@ -14,6 +14,12 @@ use std::{
 
 pub type WindowSizes = BTreeMap<String, (u16, u16)>;
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct VisibleChrome {
+    pub sizes: WindowSizes,
+    apps: BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Ordinary {
     pub id: String,
@@ -23,6 +29,10 @@ pub struct Ordinary {
 }
 
 impl Ordinary {
+    pub fn is_chrome(&self) -> bool {
+        is_chrome_app(&self.app)
+    }
+
     /// A render can advance Stile's revision while this ordinary window keeps focus.
     pub fn same_window_as(&self, later: &Self) -> bool {
         self.instance == later.instance
@@ -78,20 +88,34 @@ struct Window {
     observed_dimensions: Value,
 }
 
+fn is_chrome_app(app: &str) -> bool {
+    matches!(
+        app,
+        "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable"
+    )
+}
+
 impl Window {
     fn recognized_app(&self) -> Option<&str> {
-        let app = self.app_id.as_deref()?;
-        matches!(
-            app,
-            "chromium" | "chromium-browser" | "google-chrome" | "google-chrome-stable"
-        )
+        self.app_id.as_deref().filter(|id| is_chrome_app(id))
+    }
+
+    fn placed(&self) -> bool {
+        matches!(self.placement.as_str(), Some("tiled" | "floating"))
+    }
+
+    fn ordinary_app(&self) -> Option<&str> {
+        let app = self.app_id.as_deref().filter(|id| valid_id(id))?;
+        (self.visible
+            && self.workspace.is_some()
+            && self.parent.is_none()
+            && valid_id(&self.id)
+            && (is_chrome_app(app) || self.placed()))
         .then_some(app)
     }
 
     fn chrome_app(&self) -> Option<&str> {
-        let app = self.recognized_app()?;
-        (self.visible && self.workspace.is_some() && self.parent.is_none() && valid_id(&self.id))
-            .then_some(app)
+        self.ordinary_app().filter(|id| is_chrome_app(id))
     }
 }
 
@@ -122,36 +146,49 @@ fn other_in_pair<'a>(rows: &'a [Window], anchor: &Ordinary) -> Option<&'a Window
     eligible_window(rows, &other.id, &anchor.app)
 }
 
-fn observed_sizes(rows: &[Window], anchor: &Ordinary) -> Option<WindowSizes> {
+fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<VisibleChrome> {
     #[derive(Deserialize)]
     struct Size {
         width: NonZeroU16,
         height: NonZeroU16,
     }
 
+    let source = rows.iter().find(|w| w.id == origin.id)?;
+    if source.ordinary_app()? != origin.app {
+        return None;
+    }
+    let anchored = origin.is_chrome();
     let mut ids = HashSet::new();
     let mut sizes = WindowSizes::new();
+    let mut apps = BTreeMap::new();
     for row in rows {
         if !ids.insert(&row.id) {
             return None;
         }
-        if row.recognized_app().is_none() {
+        let Some(app) = row.recognized_app() else {
+            // Without a Chrome focus anchor, an unidentified app can hide another candidate.
+            if !anchored && row.app_id.as_deref().is_none_or(|id| !valid_id(id)) {
+                return None;
+            }
             continue;
-        }
-        if row.chrome_app()? != anchor.app
-            || !matches!(row.placement.as_str(), Some("tiled" | "floating"))
-        {
+        };
+        if !row.placed() || row.ordinary_app().is_none() || (anchored && app != origin.app) {
             return None;
         }
         // Stile reports the surface's committed size here. Missing or malformed
         // measurements disable only size matching, including for older Stile replies.
         let size = Size::deserialize(&row.observed_dimensions).ok()?;
         sizes.insert(row.id.clone(), (size.width.get(), size.height.get()));
+        apps.insert(row.id.clone(), app.to_owned());
     }
-    let visible_child = rows
-        .iter()
-        .any(|w| w.visible && w.parent.as_ref().is_some_and(|id| sizes.contains_key(id)));
-    (sizes.len() >= 3 && sizes.contains_key(&anchor.id) && !visible_child).then_some(sizes)
+    let visible_child = rows.iter().any(|w| {
+        w.visible
+            && w.parent
+                .as_ref()
+                .is_some_and(|id| id == &origin.id || sizes.contains_key(id))
+    });
+    let required = if anchored { 3 } else { 2 };
+    (sizes.len() >= required && !visible_child).then_some(VisibleChrome { sizes, apps })
 }
 
 fn valid_id(id: &str) -> bool {
@@ -258,7 +295,7 @@ impl Desktop {
         let current = state.result.focused_window?;
         let focused = self.request::<Focused>(json!({"op":"get","what":"focused"}), deadline)?;
         let window = focused.result.window?;
-        let app = window.chrome_app()?.to_owned();
+        let app = window.ordinary_app()?.to_owned();
         (window.focused
             && window.id == current
             && focused.instance == state.instance
@@ -297,10 +334,10 @@ impl Desktop {
 
     pub fn visible_chrome_sizes(
         &mut self,
-        anchor: &Ordinary,
+        origin: &Ordinary,
         deadline: Instant,
-    ) -> Option<WindowSizes> {
-        observed_sizes(&self.windows_at_origin(anchor, deadline)?, anchor)
+    ) -> Option<VisibleChrome> {
+        observed_sizes(&self.windows_at_origin(origin, deadline)?, origin)
     }
 
     pub fn focus_if_live(
@@ -309,7 +346,7 @@ impl Desktop {
         anchor: Option<&Ordinary>,
         deadline: Instant,
     ) -> bool {
-        self.focus(target, &target.id, deadline, |rows| {
+        self.focus(target, &target.id, &target.app, deadline, |rows| {
             anchor.is_none_or(|anchor| {
                 anchor.instance == target.instance
                     && anchor.revision == target.revision
@@ -320,13 +357,16 @@ impl Desktop {
 
     pub fn focus_if_sizes_match(
         &mut self,
-        anchor: &Ordinary,
+        origin: &Ordinary,
         id: &str,
-        sizes: &WindowSizes,
+        observed: &VisibleChrome,
         deadline: Instant,
     ) -> bool {
-        self.focus(anchor, id, deadline, |rows| {
-            sizes.contains_key(id) && observed_sizes(rows, anchor).as_ref() == Some(sizes)
+        let Some(app) = observed.apps.get(id) else {
+            return false;
+        };
+        self.focus(origin, id, app, deadline, |rows| {
+            observed_sizes(rows, origin).as_ref() == Some(observed)
         }) == Some(true)
     }
 
@@ -334,6 +374,7 @@ impl Desktop {
         &mut self,
         origin: &Ordinary,
         id: &str,
+        app: &str,
         deadline: Instant,
         matches_observation: impl FnOnce(&[Window]) -> bool,
     ) -> Option<bool> {
@@ -346,7 +387,7 @@ impl Desktop {
         if windows.instance != state.instance || windows.revision != state.revision {
             return None;
         }
-        let window = eligible_window(&windows.result, id, &origin.app)?;
+        let window = eligible_window(&windows.result, id, app)?;
         let was_focused = state.result.focused_window.as_deref() == Some(id);
         if window.focused != was_focused || !matches_observation(&windows.result) {
             return None;

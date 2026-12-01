@@ -6,7 +6,7 @@ fn sizes(rows: [(&str, u16, u16); 3]) -> WindowSizes {
 }
 
 fn choose<'a>(chrome: &chrome::WindowDimensions, stile: &'a WindowSizes) -> Option<&'a str> {
-    window_by_size(chrome, "source", stile, "AA", "target")
+    window_by_size(chrome, stile, Some(("source", "AA")), "target")
 }
 
 #[test]
@@ -22,11 +22,11 @@ fn learns_the_frame_from_the_focused_pair_and_returns_the_matching_id() {
         ]);
         assert_eq!(choose(&chrome, &stile), Some("ZZ"));
         assert_eq!(
-            window_by_size(&chrome, "source", &stile, "AA", "decoy"),
+            window_by_size(&chrome, &stile, Some(("source", "AA")), "decoy"),
             Some("MM")
         );
         assert_eq!(
-            window_by_size(&chrome, "source", &stile, "AA", "missing"),
+            window_by_size(&chrome, &stile, Some(("source", "AA")), "missing"),
             None
         );
     }
@@ -77,9 +77,52 @@ fn only_one_assignment_fits_two_reported_window_sizes() {
     let assignments: Vec<_> = stile
         .keys()
         .filter_map(|first| {
-            let second = window_by_size(&chrome, "first", &stile, first, "second")?;
+            let second = window_by_size(&chrome, &stile, Some(("first", first)), "second")?;
             Some((first.as_str(), second))
         })
         .collect();
     assert_eq!(assignments, [("B", "A")]);
+    assert_eq!(window_by_size(&chrome, &stile, None, "first"), Some("B"));
+    assert_eq!(window_by_size(&chrome, &stile, None, "second"), Some("A"));
+}
+
+#[test]
+fn unanchored_assignment_checks_both_axes_for_every_window() {
+    // Shared widths, opposite ordering on height, and a signed offset all preserve a
+    // single assignment. The opaque IDs themselves carry no ordering information.
+    let native = sizes([
+        ("third", 1200, 500),
+        ("second", 900, 800),
+        ("first", 900, 600),
+    ]);
+    let chrome = sizes([("x", 888, 625), ("y", 1188, 525), ("z", 888, 825)]);
+    for (reference, id) in [("x", "first"), ("z", "second"), ("y", "third")] {
+        assert_eq!(window_by_size(&chrome, &native, None, reference), Some(id));
+    }
+    let mut mismatched = chrome.clone();
+    mismatched.get_mut("y").unwrap().1 += 1;
+    assert_eq!(window_by_size(&mismatched, &native, None, "x"), None);
+    let mut missing = native.clone();
+    missing.remove("third");
+    assert_eq!(window_by_size(&chrome, &missing, None, "z"), None);
+    assert_eq!(window_by_size(&chrome, &native, None, "closed"), None);
+}
+
+#[test]
+fn unanchored_assignment_rejects_competing_unselected_windows() {
+    for competitor in [(900, 600), (902, 601)] {
+        // The would-be target sorts between the two competitors and is distinct from both.
+        let native = sizes([
+            ("a", 900, 600),
+            ("target", 901, 1100),
+            ("c", competitor.0, competitor.1),
+        ]);
+        let chrome = native
+            .iter()
+            .map(|(id, (w, h))| (id.clone(), (w + 7, h + 11)))
+            .collect();
+        assert_eq!(window_by_size(&chrome, &native, None, "target"), None);
+    }
+    let single: WindowSizes = [("a".into(), (900, 600))].into();
+    assert_eq!(window_by_size(&single, &single, None, "a"), None);
 }

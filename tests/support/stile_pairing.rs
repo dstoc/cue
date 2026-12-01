@@ -413,8 +413,8 @@ fn rechecks_the_observed_sizes_by_window_id_before_focus() {
         |desktop| {
             let anchor = candidate();
             let sizes = desktop.visible_chrome_sizes(&anchor, deadline()).unwrap();
-            assert_eq!(sizes["A"], (640, 540));
-            assert_eq!(sizes["B"], (800, 540));
+            assert_eq!(sizes.sizes["A"], (640, 540));
+            assert_eq!(sizes.sizes["B"], (800, 540));
             assert!(desktop.focus_if_sizes_match(&anchor, "B", &sizes, deadline()));
         },
     );
@@ -428,7 +428,7 @@ fn an_unrelated_application_can_coexist_but_its_dialog_on_chrome_blocks_matching
         let windows = serde_json::from_value::<Vec<Window>>(json!(rows)).unwrap();
         observed_sizes(&windows, &candidate())
     };
-    assert_eq!(read_sizes(&rows).unwrap().len(), 3);
+    assert_eq!(read_sizes(&rows).unwrap().sizes.len(), 3);
     rows[3]["parent"] = json!("B");
     assert!(read_sizes(&rows).is_none());
 }
@@ -494,6 +494,113 @@ fn optional_size_fields_do_not_disable_the_observed_focus_pair() {
                 let anchor = candidate();
                 assert!(desktop.visible_chrome_sizes(&anchor, deadline()).is_none());
                 assert!(desktop.focus_if_live(&anchor, None, deadline()));
+            },
+        );
+    }
+}
+
+fn terminal_and_two_browsers() -> Vec<Value> {
+    let mut rows = sized_windows();
+    rows[0]["app_id"] = json!("foot");
+    rows[2]["app_id"] = json!("google-chrome");
+    rows
+}
+
+#[test]
+fn ordinary_non_chrome_focus_can_identify_a_visible_chrome_target_only() {
+    let rows = terminal_and_two_browsers();
+    let mut after = rows.clone();
+    after[0]["focused"] = json!(false);
+    after[1]["focused"] = json!(true);
+    wire(
+        vec![
+            (get("state"), state(1, 3, "A")),
+            (get("focused"), reply(2, 3, json!({"window":rows[0]}))),
+            (get("windows"), reply(3, 4, json!(rows))),
+            (get("state"), state(4, 5, "B")),
+            (get("windows"), reply(5, 5, json!(after))),
+            (
+                json!({"op":"focus_window","window":"C"}),
+                reply(6, 6, json!({"changed":true})),
+            ),
+        ],
+        |desktop| {
+            let origin = desktop.ordinary(deadline()).unwrap();
+            assert!(!origin.is_chrome());
+            let observed = desktop.visible_chrome_sizes(&origin, deadline()).unwrap();
+            assert_eq!(observed.sizes.len(), 2);
+            assert!(!desktop.focus_if_sizes_match(&origin, "A", &observed, deadline()));
+            assert!(desktop.focus_if_sizes_match(&origin, "C", &observed, deadline()));
+        },
+    );
+}
+
+#[test]
+fn hidden_transient_and_unidentified_origins_are_ineligible() {
+    for patch in [
+        json!({"app_id":null}),
+        json!({"app_id":"  "}),
+        json!({"app_id":"bad\napp"}),
+        json!({"parent":"chrome-parent","app_id":"chromium"}),
+        json!({"parent":"dialog-parent"}),
+        json!({"visible":false}),
+        json!({"placement":"stashed"}),
+        json!({"workspace":null}),
+    ] {
+        let mut source = terminal_and_two_browsers().remove(0);
+        source
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        wire(
+            vec![
+                (get("state"), state(1, 3, "A")),
+                (get("focused"), reply(2, 3, json!({"window":source}))),
+            ],
+            |desktop| assert!(desktop.ordinary(deadline()).is_none()),
+        );
+    }
+}
+
+#[test]
+fn unanchored_focus_declines_an_incomplete_or_changed_source_or_browser_set() {
+    let before = terminal_and_two_browsers();
+    let origin = Ordinary {
+        app: "foot".into(),
+        ..candidate()
+    };
+    let mut with_dialog = before.clone();
+    let mut dialog = named("dialog", "foot", false);
+    dialog["parent"] = json!("A");
+    with_dialog.push(dialog);
+    let mut unknown = before.clone();
+    unknown.push(named("unknown", "", false));
+    let mut changed_rosters = vec![before[1..].to_vec(), with_dialog, unknown];
+    for (index, patch) in [
+        (0, json!({"app_id":"other-application"})),
+        (0, json!({"visible":false})),
+        (1, json!({"app_id":"google-chrome"})),
+        (1, json!({"id":"X"})),
+        (1, json!({"observed_dimensions":{"width":970,"height":540}})),
+        (2, json!({"placement":"stashed","visible":false})),
+    ] {
+        let mut after = before.clone();
+        after[index]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        changed_rosters.push(after);
+    }
+    for after in changed_rosters {
+        wire(
+            vec![
+                (get("windows"), reply(1, 3, json!(before))),
+                (get("state"), state(2, 5, "A")),
+                (get("windows"), reply(3, 5, json!(after))),
+            ],
+            |desktop| {
+                let observed = desktop.visible_chrome_sizes(&origin, deadline()).unwrap();
+                assert!(!desktop.focus_if_sizes_match(&origin, "C", &observed, deadline()));
             },
         );
     }

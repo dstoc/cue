@@ -12,22 +12,19 @@ pub type WindowDimensions = BTreeMap<String, (u16, u16)>;
 
 /// Equality checks focus, connections, epochs and window lifetimes. A resize preserves all four.
 #[derive(Clone, Debug)]
-pub struct FocusedWindow {
-    pub profile_id: String,
-    pub window_ref: String,
+pub struct WindowObservation {
+    focused: Option<String>,
     connections: Connections,
     dimensions: Option<WindowDimensions>,
 }
 
-impl PartialEq for FocusedWindow {
+impl PartialEq for WindowObservation {
     fn eq(&self, other: &Self) -> bool {
-        self.profile_id == other.profile_id
-            && self.window_ref == other.window_ref
-            && self.connections == other.connections
+        self.focused == other.focused && self.connections == other.connections
     }
 }
 
-impl Eq for FocusedWindow {}
+impl Eq for WindowObservation {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Connections {
@@ -42,7 +39,11 @@ impl Connections {
     }
 }
 
-impl FocusedWindow {
+impl WindowObservation {
+    pub fn focused_ref(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
     /// Available when every observed window supplied a valid pair of dimensions.
     pub fn window_dimensions(&self) -> Option<&WindowDimensions> {
         self.dimensions.as_ref()
@@ -50,7 +51,7 @@ impl FocusedWindow {
 
     /// A new complete measurement for the original set of connections and window lifetimes.
     pub fn live_dimensions(&self, status: Option<i32>, bytes: &[u8]) -> Option<WindowDimensions> {
-        let next = observation(status, bytes)?;
+        let next = window_observation(status, bytes)?;
         if !self.connections.same_windows(&next.connections) {
             return None;
         }
@@ -60,19 +61,16 @@ impl FocusedWindow {
     /// Return the other normal window in a complete two-window observation.
     pub fn other_window_ref(&self) -> Option<&str> {
         let windows = &self.connections.windows;
-        let (profile, _) = windows.get(&self.window_ref)?;
-        if windows.len() != 2 || profile != &self.profile_id {
+        let focused = self.focused_ref()?;
+        if windows.len() != 2 {
             return None;
         }
-        windows
-            .keys()
-            .find(|r| *r != &self.window_ref)
-            .map(String::as_str)
+        windows.keys().map(String::as_str).find(|r| *r != focused)
     }
 
     /// Activation can change focus. A changed connection or window lifetime invalidates the pair.
     pub fn still_live(&self, status: Option<i32>, bytes: &[u8]) -> bool {
-        observation(status, bytes)
+        window_observation(status, bytes)
             .is_some_and(|next| self.connections.same_windows(&next.connections))
     }
 }
@@ -109,13 +107,8 @@ pub(super) fn valid_identity(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-struct Observation {
-    connections: Connections,
-    focused: Option<(String, String)>,
-    dimensions: Option<WindowDimensions>,
-}
-
-fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
+/// A complete snapshot can report no focused window. Conflicting or partial replies are unusable.
+pub fn window_observation(status: Option<i32>, bytes: &[u8]) -> Option<WindowObservation> {
     let snapshot: Snapshot = result(status, bytes).ok()?;
     if !snapshot.warnings.is_empty() {
         return None;
@@ -140,7 +133,7 @@ fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
                 if focused.is_some() {
                     return None;
                 }
-                focused = Some((profile.profile_id.clone(), window.window_ref.clone()));
+                focused = Some(window.window_ref.clone());
             }
             if let Some(size) = window.dimensions {
                 dimensions.insert(
@@ -165,20 +158,13 @@ fn observation(status: Option<i32>, bytes: &[u8]) -> Option<Observation> {
             return None;
         }
     }
-    Some(Observation {
+    Some(WindowObservation {
         dimensions: (dimensions.len() == windows.len()).then_some(dimensions),
         connections: Connections { epochs, windows },
         focused,
     })
 }
 
-pub fn focused_window(status: Option<i32>, bytes: &[u8]) -> Option<FocusedWindow> {
-    let reading = observation(status, bytes)?;
-    let (profile_id, window_ref) = reading.focused?;
-    Some(FocusedWindow {
-        profile_id,
-        window_ref,
-        connections: reading.connections,
-        dimensions: reading.dimensions,
-    })
+pub fn focused_window(status: Option<i32>, bytes: &[u8]) -> Option<WindowObservation> {
+    window_observation(status, bytes).filter(|reading| reading.focused_ref().is_some())
 }

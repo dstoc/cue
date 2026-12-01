@@ -129,5 +129,35 @@ def check_thumbnails(output, base_env, start_cue, run, stile, frame):
         assert trace() == [list_args, preview, preview, preview, list_args]
     finally:
         scale(original["scale"])
+    # Richclip has exited when Cue enters the cache read. Keep that read blocked
+    # until after Escape, as a regular file on an unresponsive mount can block.
+    shim = runtime / "hold_thumbnail_read.so"
+    source = Path(__file__).with_name("fixtures") / "hold_thumbnail_read.c"
+    subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", source, "-o", shim],
+                   timeout=15, check=True)
+    read_gate = runtime / "hold-cache-read"
+    read_entered = runtime / "cache-read-entered"
+    read_gate.touch()
+    try:
+        blocked_env = {**env, "LD_PRELOAD": str(shim), "CUE_TEST_READ_GATE": str(read_gate),
+                       "CUE_TEST_READ_ENTERED": str(read_entered),
+                       "CUE_TEST_EXECUTABLE": str(Path(proc.args[0]).resolve()),
+                       "CUE_TEST_THUMBNAIL_FILE": str(cache / "thumbs" / (image_id + ".png"))}
+        proc = start_cue(env=blocked_env, stderr=subprocess.PIPE)
+        eventually("Cue acquired input for blocked read", lambda: stile("get", "state")["exclusive_layer_focus"])
+        run("wtype", "image/png")
+        eventually("Cue reached the selected PNG read", read_entered.exists)
+        run("wtype", "-k", "Escape")
+        try:
+            _, stderr = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError("Escape waited for the held thumbnail cache read") from exc
+        assert proc.returncode == 0 and not stderr, (proc.returncode, stderr)
+        eventually("keyboard focus released during blocked cache read",
+                   lambda: not stile("get", "state")["exclusive_layer_focus"])
+        assert trace()[-2:] == [list_args, preview]
+    finally:
+        read_gate.unlink()
     print(f"{'Real Richclip' if producer else 'Synthetic Richclip'}: selected PNG displayed, "
-          "superseded thumbnail reaped, compact image selection made no thumbnail request.", flush=True)
+          "superseded thumbnail reaped, compact image selection made no thumbnail request, "
+          "and Escape closed Cue during a stalled cache read.", flush=True)

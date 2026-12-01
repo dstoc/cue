@@ -204,27 +204,6 @@ impl Jobs {
         })
     }
 
-    pub fn thumbnail(&mut self, id: String) -> Channel<Option<cairo::ImageSurfaceDataOwned>> {
-        self.spawn("thumbnail", move |cancel| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let cache = richclip::thumbnail::cache_root()?;
-            let reply = richclip_command(&["thumbnail", &id], 4096, cancel).ok()?;
-            if !reply.status.success()
-                || cancel.load(Ordering::Relaxed)
-                || std::time::Instant::now() >= deadline
-            {
-                return None;
-            }
-            let image = richclip::thumbnail::read(&cache, &id, &reply.stdout)?;
-            (!cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline)
-                .then_some(image)
-        })
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
     fn spawn<T: Send + 'static>(
         &mut self,
         name: &str,
@@ -247,10 +226,63 @@ impl Jobs {
 
 impl Drop for Jobs {
     fn drop(&mut self) {
-        self.cancel();
+        self.cancelled.store(true, Ordering::Relaxed);
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
+    }
+}
+
+/// A selected image has two phases. Dismissal waits for the CLI to be reaped,
+/// but a read from the user's cache filesystem must never hold up a handoff.
+pub struct ThumbnailJob {
+    cancel: Arc<AtomicBool>,
+    producer_done: std::sync::mpsc::Receiver<()>,
+}
+
+impl ThumbnailJob {
+    pub fn start(id: String) -> (Self, Channel<Option<cairo::ImageSurfaceDataOwned>>) {
+        let (finished, producer_done) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = channel::channel();
+        let job = Self {
+            cancel: Arc::default(),
+            producer_done,
+        };
+        let cancel = job.cancel.clone();
+        let _ = thread::Builder::new()
+            .name("cue-thumbnail".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let output = richclip_command(&["thumbnail", &id], 4096, &cancel);
+                drop(finished);
+                let current =
+                    || !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline;
+                let image = output
+                    .ok()
+                    .filter(|out| out.status.success() && current())
+                    .and_then(|out| {
+                        richclip::thumbnail::read(
+                            &richclip::thumbnail::cache_root()?,
+                            &id,
+                            &out.stdout,
+                        )
+                    })
+                    .filter(|_| current());
+                let _ = tx.send(image);
+            });
+        (job, rx)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ThumbnailJob {
+    fn drop(&mut self) {
+        self.cancel();
+        // Sender closure also covers thread spawn failure and an early return.
+        let _ = self.producer_done.recv();
     }
 }
 

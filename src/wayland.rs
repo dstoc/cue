@@ -3,7 +3,7 @@ mod scale;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
-use crate::providers::{CLIPBOARD, Jobs, Source};
+use crate::providers::{CLIPBOARD, Jobs, Source, ThumbnailJob};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
@@ -158,7 +158,7 @@ struct Thumbnail {
     selected: Option<String>,
     image: Option<ImageSurface>,
     pending: bool,
-    worker: Option<Jobs>,
+    worker: Option<ThumbnailJob>,
 }
 
 impl Overlay {
@@ -186,8 +186,7 @@ impl Overlay {
         let Some(id) = self.thumbnail.selected.clone() else {
             return;
         };
-        let mut job = Jobs::default();
-        let reply = job.thumbnail(id.clone());
+        let (job, reply) = ThumbnailJob::start(id.clone());
         if self
             .handle
             .insert_source(reply, move |event, _, overlay| match event {

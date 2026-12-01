@@ -366,7 +366,6 @@ def test(cue, runtime):
         # Only allow the known Stile CLI, Python, and our two fakes in Cue's PATH.
         # Removing the fake cannot fall through to a real clipboard executable.
         isolated = {**env, "PATH": str(commands)}
-        replies.write_text("tabs focus")
         rect = next(o["usable_rect"] for o in stile("get", "outputs") if o["name"] == output)
         x = rect["x"] + (rect["width"] - 840) // 2
         y = rect["y"] + (rect["height"] - 464) // 2
@@ -410,7 +409,15 @@ def test(cue, runtime):
             run("wtype", "-k", "BackSpace", query)
             eventually("selected " + query, first_selected)
 
+        replies.write_text("oversized-tabs focus")
+        writer = runtime / "chrome-limit-writer"
+        writer.unlink(missing_ok=True)
+        chrome_offset = calls.stat().st_size
         proc, offset = launch("ok hold")
+        producer_pid, _ = eventually("this Cue's oversized Chrome writer",
+                                     lambda: writer.exists() and writer.read_text()).split()
+        eventually("oversized Chrome writer reaped", lambda: not Path(f"/proc/{producer_pid}").exists())
+        eventually("Chrome size warning with usable clipboard", warning)
         eventually("one bounded history list", lambda: seen(offset) == [list_args])
         search(label)
         run("wtype", "-k", "Return")
@@ -428,6 +435,11 @@ def test(cue, runtime):
         key_events = receiver_log.read_bytes()[receiver_offset:]
         pressed = set(re.findall(rb"\(pressed\)\n\s+sym: (\S+)", key_events))
         assert pressed == {b"i"}, f"unexpected post-restore keysyms: {pressed}"
+        assert [json.loads(line) for line in calls.read_bytes()[chrome_offset:].splitlines()] == [
+            {"args": ["tabs", "--json"]}]
+        print("After Chrome's oversized live tab list, Richclip restored the exact entry and the "
+              "original receiver got the next key.", flush=True)
+        replies.write_text("tabs focus")
 
         for failure in ("stale", "missing"):
             proc, offset = launch("ok stale")

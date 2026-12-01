@@ -142,16 +142,16 @@ def test(args, root):
         return argv, child_env
 
     with ExitStack() as children:
-        def start(*args, desktop=True, additional=None, stdin=None, error_log=None):
+        def start(*args, desktop=True, additional=None, stdin=None, error_log=None, stderr=None):
             if desktop and desktop_container:
                 pidfile = root / f"child-{args[0]}.pid"
                 args = ("sh", "-c", 'echo $$ > "$1"; shift; exec "$@"', "runner", pidfile, *args)
             else:
                 pidfile = None
             argv, proc_env = command(args, desktop, additional)
-            log = children.enter_context(error_log.open("wb")) if error_log else subprocess.DEVNULL
+            log = children.enter_context(error_log.open("wb")) if error_log else stderr
             child = subprocess.Popen(argv, env=proc_env, cwd=root, stdin=stdin,
-                                     stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+                                     stdout=subprocess.DEVNULL, stderr=log or subprocess.DEVNULL, start_new_session=True)
             children.callback(stop, child)
             if pidfile:
                 # Terminating a docker exec client does not stop its remote process.
@@ -214,7 +214,7 @@ def test(args, root):
                     assert row["active"] is expected_active[name], f"Unexpected {name} activation"
             return rows
 
-        def browser(profile, names, output, *, connected=True, new_window=False, fragment=""):
+        def browser(profile, names, output, *, connected=True, new_window=False, fragment="", protocol_sink=None):
             workspace = output["visible_workspace"]
             stile("workspace", str(workspace))
             old = {w["id"] for w in stile("get", "windows")}
@@ -230,12 +230,13 @@ def test(args, root):
                          "--host-resolver-rules=MAP * ~NOTFOUND", f"--user-data-dir={root / profile}",
                          *extension_args, *(["--new-window"] if new_window else []),
                          *(synthetic_page(name) + (fragment + name if fragment else "") for name in names),
-                         additional={"CHROME_USER_DATA_DIR": str(root / profile)}, desktop=False,
-                         error_log=browser_log)
+                         additional={"CHROME_USER_DATA_DIR": str(root / profile),
+                                     **({"WAYLAND_DEBUG": "client"} if protocol_sink else {})},
+                         desktop=False, error_log=None if protocol_sink else browser_log, stderr=protocol_sink)
 
             def ready():
                 if proc.poll() is not None and not (new_window and proc.returncode == 0):
-                    diagnostic = browser_log.read_text(errors="replace")
+                    diagnostic = browser_log.read_text(errors="replace") if browser_log.exists() else ""
                     sandbox = "sandbox" in diagnostic.lower() or "namespace" in diagnostic.lower()
                     raise RuntimeError(f"Chromium exited {proc.returncode} before opening a window"
                                        + (" (sandbox startup failure)" if sandbox else ""))
@@ -278,9 +279,9 @@ def test(args, root):
             exercise(args, root, binary, runtime, evidence, exit_file, children, run, stile)
             return
         if args.case == "stashed":
-            from chrome_stashed import exercise
+            from chrome_stashed import activation_counter, exercise
             exercise(binary, browser, run, stile, source_output, target_output, evidence, exit_file,
-                     mutations, float_actions)
+                     mutations, float_actions, children.enter_context(activation_counter()))
             return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]

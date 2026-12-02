@@ -31,7 +31,7 @@ def start_editor(start, run, stile, directory, output):
 
 
 def exercise(binary, browser, run, stile, tabs, source_output, target_output, evidence,
-             exit_file, mutations, *, editor_start=None, disabled=False):
+             exit_file, mutations, *, editor_start=None, disabled=False, stash_case=None):
     def chrome_windows():
         data = json.loads(run(binary, "windows", "--json", desktop=False))
         assert not data["warnings"]
@@ -141,9 +141,13 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
             rows = []
             for name, (window, ref) in pairs.items():
                 w = desktop[window]
-                assert w["visible"] and not w["parent"]
-                head = heads[w["workspace"]]
-                rows.append((name, head["name"], head.get("scale"), w["placement"],
+                assert not w["parent"]
+                if w["placement"] == "stashed":
+                    assert stash_case and not w["visible"] and w["workspace"] is None
+                else:
+                    assert w["visible"]
+                head = heads.get(w["workspace"], {})
+                rows.append((name, head.get("name"), head.get("scale"), w["placement"],
                              size(browser_rows[ref]), size(w["observed_dimensions"] or {}),
                              size(w["requested_rect"] or {})))
             if rows != previous:
@@ -191,6 +195,69 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
         def collide():
             set_sizes({"decoy": distinct["target"]})
             dimensions_equal("GTK collision during Cue", True)
+
+        target_id, decoy_id = (pairs[name][0] for name in ("target", "decoy"))
+        if stash_case:
+            equal = stash_case == "stash-equal"
+            set_sizes({"target": distinct["target"], "decoy": distinct["target" if equal else "decoy"]})
+            dimensions_equal(stash_case + " before stashing", equal)
+            ref = tabs()["Apricot"]["tab_ref"]
+            assert json.loads(run(binary, "focus", ref, "--json", desktop=False))["tab_activated"]
+            for output in (target_output, source_output):
+                stile("workspace", str(output["visible_workspace"]))
+                stile("floats", "stash")
+            stile("--no-warp", "focus", "--window", editor)
+            wait("two stashed Chrome windows and no Chrome focus", no_chrome_focus)
+            dimensions_equal(stash_case, equal)
+
+            def close_decoy():
+                stile("close", "--window", decoy_id)
+                wait("closed stashed decoy", lambda: decoy_id not in {w["id"] for w in stile("get", "windows")})
+
+            def stashed():
+                return {w["id"] for w in stile("get", "windows") if w["placement"] == "stashed"}
+
+            editor_token(tabs())
+            prior = keys.read_bytes()
+            before, enriched = select(editor, no_chrome_focus,
+                                      during=close_decoy if stash_case == "stash-changed" else None)
+            assert keys.read_bytes() == prior
+            if stash_case == "stash-distinct":
+                caps = json.loads(run("stile", "get", "capabilities"))
+                assert caps["result"]["targeted_float_restore"]
+                assert enriched
+                assert mutations == [({"op": "restore_float", "window": target_id,
+                                       "instance": caps["instance"]}, False, True)]
+                assert stashed() == {decoy_id}
+                row = next(w for w in stile("get", "windows") if w["id"] == target_id)
+                assert row["placement"] == "floating" and row["visible"]
+                assert row["workspace"] == source_output["visible_workspace"]
+                assert send_and_observe(run, tabs, "k" + secrets.token_hex(4), before) == "Juniper"
+                assert keys.read_bytes() == prior
+                # The existing Windows result must still restore the unrelated float directly.
+                for marker in (exit_file, evidence / "list"):
+                    marker.unlink(missing_ok=True)
+                run("wtype", "-k", "F8")
+                wait("Cue took exclusive focus for the Windows scope",
+                     lambda: stile("get", "state")["exclusive_layer_focus"])
+                wait("Cue provider results", (evidence / "list").is_file)
+                run("wtype", "-d", "30", "Windows", "-k", "Return")
+                run("wtype", "-d", "30", "Elm", "-k", "Return")
+                wait("Cue exited after the direct Stashed selection", exit_file.is_file)
+                assert exit_file.read_text().strip() == "0" and not stashed()
+                assert send_and_observe(run, tabs, "k" + secrets.token_hex(4), tabs()) == "Elm"
+                print("The Windows scope restored the remaining stashed float and Elm alone received the keys.", flush=True)
+            else:
+                assert not mutations
+                assert stashed() == ({target_id} if stash_case == "stash-changed" else {target_id, decoy_id})
+                if stash_case in ("stash-old", "stash-off"):
+                    assert not enriched
+                if disabled:
+                    assert not (evidence / "observations").exists()
+                editor_token(before)
+            print(f"{stash_case}: exact tab activation after overlay release. "
+                  f"Automatic restore={stash_case == 'stash-distinct'}.", flush=True)
+            return
 
         cases = [("pairing disabled", False)] if disabled else [
             ("distinct windows", True), ("equal windows", False), ("resize during Cue", False)]

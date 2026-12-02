@@ -412,7 +412,7 @@ fn rechecks_the_observed_sizes_by_window_id_before_focus() {
         ],
         |desktop| {
             let anchor = candidate();
-            let sizes = desktop.visible_chrome_sizes(&anchor, deadline()).unwrap();
+            let sizes = desktop.chrome_sizes(&anchor, deadline()).unwrap();
             assert_eq!(sizes.sizes["A"], (640, 540));
             assert_eq!(sizes.sizes["B"], (800, 540));
             assert!(desktop.focus_if_sizes_match(&anchor, "B", &sizes, deadline()));
@@ -462,7 +462,7 @@ fn changed_competitors_or_hidden_targets_cancel_size_based_focus() {
             ],
             |desktop| {
                 let anchor = candidate();
-                let sizes = desktop.visible_chrome_sizes(&anchor, deadline()).unwrap();
+                let sizes = desktop.chrome_sizes(&anchor, deadline()).unwrap();
                 assert!(!desktop.focus_if_sizes_match(&anchor, "B", &sizes, deadline()));
             },
         );
@@ -492,7 +492,7 @@ fn optional_size_fields_do_not_disable_the_observed_focus_pair() {
             ],
             |desktop| {
                 let anchor = candidate();
-                assert!(desktop.visible_chrome_sizes(&anchor, deadline()).is_none());
+                assert!(desktop.chrome_sizes(&anchor, deadline()).is_none());
                 assert!(desktop.focus_if_live(&anchor, None, deadline()));
             },
         );
@@ -527,7 +527,7 @@ fn ordinary_non_chrome_focus_can_identify_a_visible_chrome_target_only() {
         |desktop| {
             let origin = desktop.ordinary(deadline()).unwrap();
             assert!(!origin.is_chrome());
-            let observed = desktop.visible_chrome_sizes(&origin, deadline()).unwrap();
+            let observed = desktop.chrome_sizes(&origin, deadline()).unwrap();
             assert_eq!(observed.sizes.len(), 2);
             assert!(!desktop.focus_if_sizes_match(&origin, "A", &observed, deadline()));
             assert!(desktop.focus_if_sizes_match(&origin, "C", &observed, deadline()));
@@ -599,9 +599,95 @@ fn unanchored_focus_declines_an_incomplete_or_changed_source_or_browser_set() {
                 (get("windows"), reply(3, 5, json!(after))),
             ],
             |desktop| {
-                let observed = desktop.visible_chrome_sizes(&origin, deadline()).unwrap();
+                let observed = desktop.chrome_sizes(&origin, deadline()).unwrap();
                 assert!(!desktop.focus_if_sizes_match(&origin, "C", &observed, deadline()));
             },
         );
     }
+}
+
+#[test]
+fn restores_only_an_observed_stashed_chrome_window_and_rechecks_its_inventory() {
+    let mut before = terminal_and_two_browsers();
+    for row in &mut before[1..] {
+        row["placement"] = json!("stashed");
+        row["workspace"] = json!(null);
+        row["visible"] = json!(false);
+    }
+    let origin = Ordinary {
+        app: "foot".into(),
+        ..candidate()
+    };
+    let caps = |id, enabled| {
+        (
+            get("capabilities"),
+            reply(id, 3, json!({"targeted_float_restore":enabled})),
+        )
+    };
+    let mut resized = before.clone();
+    resized[2]["observed_dimensions"] = json!({"width":1410,"height":700});
+    let mut moved = before.clone();
+    moved[2]["placement"] = json!("floating");
+    moved[2]["workspace"] = json!(2);
+    moved[2]["visible"] = json!(true);
+    let mut transient = before.clone();
+    let mut child = named("prompt", "foot", false);
+    child["parent"] = json!("C");
+    child["visible"] = json!(false);
+    transient.push(child);
+    let mut manager_changed = state(4, 5, "A");
+    manager_changed["instance"] = json!("stile-8");
+    manager_changed["result"]["instance"] = json!("stile-8");
+    for (enabled, current, rows, restore) in [
+        (true, state(4, 5, "A"), before.clone(), true),
+        (true, state(4, 5, "A"), before[..2].to_vec(), false),
+        (true, state(4, 5, "A"), resized, false),
+        (true, state(4, 5, "A"), moved, false),
+        (true, state(4, 5, "A"), transient, false),
+        (true, manager_changed, before.clone(), false),
+        (false, state(4, 5, "A"), before.clone(), false),
+    ] {
+        let same_instance = current["instance"] == "stile-7";
+        let mut steps = vec![
+            (get("windows"), reply(1, 3, json!(before))),
+            caps(2, true),
+            caps(3, enabled),
+        ];
+        if enabled {
+            steps.push((get("state"), current));
+            if same_instance {
+                steps.push((get("windows"), reply(5, 5, json!(rows))));
+            }
+        }
+        if restore {
+            steps.push((
+                json!({"op":"restore_float","window":"C","instance":"stile-7"}),
+                reply(6, 6, json!({"changed":true})),
+            ));
+        }
+        wire(steps, |desktop| {
+            let sizes = desktop.chrome_sizes(&origin, deadline()).unwrap();
+            assert!(sizes.is_stashed("C"));
+            assert!(
+                desktop
+                    .restore_if_sizes_match(&origin, "A", &sizes, deadline())
+                    .is_none()
+            );
+            assert_eq!(
+                desktop
+                    .restore_if_sizes_match(&origin, "C", &sizes, deadline())
+                    .is_some(),
+                restore
+            );
+        });
+    }
+    wire(
+        vec![
+            (get("windows"), reply(1, 3, json!(before))),
+            (get("capabilities"), reply(2, 3, json!({}))),
+        ],
+        |desktop| {
+            assert!(desktop.chrome_sizes(&origin, deadline()).is_none());
+        },
+    );
 }

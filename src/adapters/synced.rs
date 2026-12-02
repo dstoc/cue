@@ -134,6 +134,7 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Synced, Error> {
         row.icon = Icon::Tab;
         row.subtitle = tab.url;
         row.metadata = vec![device, profile];
+        row.detail_source = Some("Synced Tabs");
         items.push(row);
     }
     items.extend(shortcuts);

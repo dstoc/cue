@@ -52,7 +52,8 @@ def check_thumbnails(output, base_env, start_cue, run, stile, frame):
     pid = runtime / "thumbnail-pid"
 
     def trace():
-        return [json.loads(line) for line in calls.read_bytes()[offset:].splitlines()]
+        return [args for line in calls.read_bytes()[offset:].splitlines()
+                if (args := json.loads(line))[0] != "decode"]
 
     def open_palette():
         proc = start_cue(env=env, stderr=subprocess.PIPE)

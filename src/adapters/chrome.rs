@@ -209,6 +209,7 @@ pub fn tabs(status: Option<i32>, bytes: &[u8]) -> Result<Tabs, Error> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(tab.profile_id),
         );
+        item.detail_source = Some("Chrome Tabs");
         items.push(item);
     }
     items.push(Item::new("scope", SCOPE, "", Action::Scope(SCOPE.into())));

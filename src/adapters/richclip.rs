@@ -6,6 +6,7 @@ use std::collections::HashSet;
 pub mod thumbnail;
 
 pub const LIST_ARGS: [&str; 4] = ["list", "--json", "--limit", "50"];
+pub const TEXT_LIMIT: usize = 16 * 1024;
 const SCOPE: &str = "Clipboard History";
 
 #[derive(Deserialize)]
@@ -20,6 +21,7 @@ struct Entry {
 #[derive(Deserialize)]
 struct Format {
     mime: String,
+    size: Option<u64>,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -54,6 +56,7 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
             .unwrap_or_default()
             .replace(char::is_control, " ");
         let mut formats = Vec::new();
+        let mut clipboard_text = None;
         let mut seen = HashSet::new();
         for format in entry.formats {
             let mime = format.mime.trim();
@@ -61,6 +64,12 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
                 && !mime.chars().any(char::is_control)
                 && seen.insert(mime.to_owned())
             {
+                if clipboard_text.is_none()
+                    && text_mime(mime)
+                    && format.size.is_none_or(|size| size <= TEXT_LIMIT as u64)
+                {
+                    clipboard_text = Some(mime.to_owned());
+                }
                 formats.push(mime.to_owned());
             }
         }
@@ -79,6 +88,7 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
             Action::Run("restore".into()),
         );
         item.preview_details = formats;
+        item.clipboard_text = clipboard_text;
         items.push(item);
     }
     items.push(Item::new("scope", SCOPE, "", Action::Scope(SCOPE.into())));
@@ -87,6 +97,21 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
 
 fn item_id(id: &str) -> Option<&str> {
     id.strip_prefix("item:").filter(|id| valid_id(id))
+}
+
+/// Decode a stored plain-text representation without changing clipboard ownership.
+pub fn text_target(item: &Item) -> Option<(&str, &str)> {
+    let id = item_id(&item.id)?;
+    Some((id, item.clipboard_text.as_deref()?))
+}
+
+fn text_mime(mime: &str) -> bool {
+    mime.eq_ignore_ascii_case("text/plain")
+        || mime.eq_ignore_ascii_case("UTF8_STRING")
+        || mime.split_once(';').is_some_and(|(base, parameter)| {
+            base.eq_ignore_ascii_case("text/plain")
+                && parameter.trim().eq_ignore_ascii_case("charset=utf-8")
+        })
 }
 
 pub fn restore_args(id: &str) -> Result<[&str; 2], Error> {

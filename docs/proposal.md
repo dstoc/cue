@@ -34,7 +34,7 @@ Use the rounded, wide split-pane layout of the Paper mock with a matte dark pale
 
 Cue opens as an overlay on the monitor that has keyboard focus, even when the pointer is on another monitor. It takes keyboard focus immediately. On dismissal or after a successful terminal action, it closes and returns focus to the previously focused window if it still exists. When the user chooses a window, workspace or Chrome tab, release Cue's exclusive focus before the action. Let the destination and compositor handle keyboard focus.
 
-Cue has no keyboard-hint footer. While any provider for the current search is still loading, show a thin indeterminate bar immediately below the last visible result in the list. The bar moves back and forth; it is not a selectable row and never blocks typing or navigation. Remove it once providers finish, fail, or time out.
+In the details pane, put the item icon beside its title. Show the selected item’s Enter action as a fixed text label in the bottom-right corner. While any provider for the current search is still loading, show a thin indeterminate bar immediately below the last visible result in the list. The bar moves back and forth; it is not a selectable row and never blocks typing or navigation. Remove it once providers finish, fail, or time out.
 
 ## Interaction mechanics
 
@@ -101,7 +101,7 @@ Results may provide optional previews, including:
 
 Preview generation must not block navigation.
 
-Chrome tab previews show the tab title, URL, and profile or device when available. Cue does not capture or display tab screenshots, request browser capture permissions, or activate a tab to preview it.
+Chrome tab previews show the title, available URL, source, and profile. Synced tabs also show the device. A closed window shows its tab count. Chrome’s last-modified time does not establish when an entry closed, so Cue skips the age. Cue does not capture or display tab screenshots, request browser capture permissions, or activate a tab to preview it.
 
 ## Initial providers
 
@@ -162,7 +162,9 @@ Each profile has its own synced-access setting. Keep rows from participating pro
 
 The built-in clipboard provider uses [richclip](https://github.com/dstoc/richclip#usage). Fetch a bounded, recent list asynchronously with `richclip list --json --limit 50`. Include matches in global search when the provider is enabled, and expose a **Clipboard History** shortcut for searching only these entries. Use the label when available, or the first reported MIME type for an unlabeled entry. Show the available MIME types in the detail pane. Build these details from the list response.
 
-When the detail pane has room and a selected clipboard entry offers PNG, WebP, JPEG, or BMP, run `richclip thumbnail ID` in the background. Richclip writes a PNG under its configured cache and prints the path. Accept only the selected ID’s regular file under the cache’s `thumbs` directory. Bound command output to 4 KiB and the command deadline to two seconds. Accept up to 1 MiB of PNG data and at most 256 pixels on either edge. Keep one request in flight. Discard superseded results and the previous image when the selection changes or the detail pane closes. Keep the MIME details available when a preview fails. Cue does not read source clipboard data, follow thumbnail paths from the list, or write a thumbnail cache.
+When the detail pane has room and a selected clipboard entry offers PNG, WebP, JPEG, or BMP, run `richclip thumbnail ID` in the background. Richclip writes a PNG under its configured cache and prints the path. Accept only the selected ID’s regular file under the cache’s `thumbs` directory. Bound command output to 4 KiB and the command deadline to two seconds. Accept up to 1 MiB of PNG data and at most 256 pixels on either edge. Keep one request in flight. Discard superseded results and the previous image when the selection changes or the detail pane closes. Keep the MIME details available when a preview fails. Cue uses the cache path from the thumbnail command and writes no thumbnail cache.
+
+For a selected text entry with room for a preview, run `richclip decode ID MIME` asynchronously. Accept up to 16 KiB of UTF-8 text within two seconds and discard the preview when selection changes. The first non-blank line becomes the details title. Show the decoded MIME type and wrap the body while keeping line breaks. Page Up, Page Down and scrolling over the body move the preview. If decode fails, show the list metadata.
 
 Pressing Enter on an item runs `richclip restore <id>`. Close the palette after a successful restore. The item becomes the current clipboard; the user pastes it normally. Do not synthesize a paste, duplicate the history, or write clipboard contents to palette logs or disk. If richclip is missing, the restore daemon is unavailable, or the item no longer exists, report an error in the palette without affecting other providers.
 

@@ -718,7 +718,8 @@ def test(cue, runtime):
         def seen(offset):
             calls = [json.loads(line) for line in clip_calls.read_bytes()[offset:].splitlines()]
             # The second duplicate is the only image in the restore fixture.
-            return [args for args in calls if args != ["thumbnail", entries[1]["id"]]]
+            return [args for args in calls if args not in (
+                ["thumbnail", entries[1]["id"]], ["decode", entries[0]["id"], "text/plain"])]
 
         def done(proc):
             _, stderr = proc.communicate(timeout=5)
@@ -824,6 +825,44 @@ def test(cue, runtime):
         done(proc)
         assert seen(offset) == [list_args]
         assert json.loads(calls.read_bytes()[chrome_offset:])["args"][0] == "focus"
+
+        captured = os.environ.get("CUE_SCREENSHOT_DIR")
+        for mode in ("text-preview", "text-oversized"):
+            proc, offset = launch(mode + " ok")
+            search(label)
+            decode = ["decode", entries[0]["id"], "text/plain"]
+            def requested():
+                args = [json.loads(line) for line in clip_calls.read_bytes()[offset:].splitlines()]
+                return decode in args
+            eventually("selected clipboard text requested", requested)
+            def detail():
+                image = frame(output)
+                pane = color_bounds(image, "#20221d")
+                return image.crop(pane) if pane else None
+            first = eventually("text details draw", detail)
+            if mode == "text-preview":
+                # A real Page Down moves preview pixels while the list and action stay fixed.
+                def body(image):
+                    return image.crop((25, int(image.height * 0.24), image.width - 25,
+                                       int(image.height * 0.83))).tobytes()
+                eventually("actual stored text rendered", lambda: color_bounds(detail(), "#f1f0e7"))
+                first = detail()
+                run("wtype", "-k", "Page_Down")
+                second = eventually("scroll changed preview contents",
+                                    lambda: (image := detail()) and body(image) != body(first) and image)
+                if captured:
+                    first.save(Path(captured) / "river-clipboard-text.png")
+                    second.save(Path(captured) / "river-clipboard-text-scrolled.png")
+            else:
+                # The bounded command may complete before the next frame. Page Down must
+                # leave metadata-only details unchanged once the output is rejected.
+                time.sleep(0.16)
+                first = detail()
+                run("wtype", "-k", "Page_Down")
+                assert detail().tobytes() == first.tobytes()
+            run("wtype", "-k", "Escape")
+            done(proc)
+        print("Selected clipboard text rendered and scrolled on River. Oversized text retained MIME details.", flush=True)
 
         richclip.unlink()
         proc, offset = launch("ok ok")

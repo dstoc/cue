@@ -13,6 +13,17 @@ args = sys.argv[1:]
 with (runtime / "richclip-calls").open("a") as log:
     print(json.dumps(args), file=log)
 
+if len(args) == 3 and args[0] == "decode":
+    assert args[2] == "text/plain"
+    if listing == "text-oversized":
+        sys.stdout.buffer.write(b"x" * 32768)
+    else:
+        sys.stdout.write("\n  \nActual clipboard title is longer than the history label " * 2)
+        for i in range(30):
+            print(f"Line {i:02}: preview preserves deliberate breaks and wraps words.")
+        print("End of the synthetic preview.")
+    sys.exit(0)
+
 if listing == "thumbnails":
     producer = os.environ.get("CUE_TEST_RICHCLIP_BINARY")
     if args == ["list", "--json", "--limit", "50"]:

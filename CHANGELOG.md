@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/dstoc/cue/compare/v0.1.6...v0.1.7) (2026-12-02)
+
+
+### Bug Fixes
+
+* restore the sole stashed Chrome window ([#31](https://github.com/dstoc/cue/issues/31)) ([2473c98](https://github.com/dstoc/cue/commit/2473c988c69b3e33a428809de213caaf09d62d0a))
+
 ## [0.1.6](https://github.com/dstoc/cue/compare/v0.1.5...v0.1.6) (2026-12-02)
 
 

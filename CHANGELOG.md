@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.5](https://github.com/dstoc/cue/compare/v0.1.4...v0.1.5) (2026-12-02)
+
+
+### Features
+
+* restore one stashed Chrome window and report Cue version ([#27](https://github.com/dstoc/cue/issues/27)) ([643208b](https://github.com/dstoc/cue/commit/643208bcb7bb7a58513f24e0e09a03e92f279ed2))
+
+
+### Bug Fixes
+
+* keep one Cue palette per Wayland session ([#28](https://github.com/dstoc/cue/issues/28)) ([581531f](https://github.com/dstoc/cue/commit/581531f4321792e8fc5f9d541f29e35da2bf87e0))
+
 ## [0.1.4](https://github.com/dstoc/cue/compare/v0.1.3...v0.1.4) (2026-12-02)
 
 

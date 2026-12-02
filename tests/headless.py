@@ -848,7 +848,9 @@ def test(cue, runtime):
         menu()
         run("wtype", "-k", "Return", "-k", "Return")
         delete = ["delete", entries[1]["id"]]
-        eventually("exact failed deletion", lambda: seen(offset) == [list_args, delete] and warning())
+        # Wait for the failure text, not the shorter "Removing clipboard item…" notice.
+        eventually("exact failed deletion", lambda:
+                   seen(offset) == [list_args, delete] and ink((248, 43, 104, 14), "#e5c693"))
         assert proc.poll() is None
         clip_replies.write_text("ok ok")
         run("wtype", "-k", "Return", "-k", "Return")

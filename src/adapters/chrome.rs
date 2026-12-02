@@ -1,5 +1,5 @@
 use super::Error;
-use crate::palette::{Action, Item};
+use crate::palette::{Action, Icon, Item};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{cmp::Reverse, collections::HashSet, num::NonZeroU32};
@@ -209,6 +209,8 @@ pub fn tabs(status: Option<i32>, bytes: &[u8]) -> Result<Tabs, Error> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(tab.profile_id),
         );
+        item.detail_source = Some("Chrome Tabs");
+        item.icon = Icon::Tab;
         items.push(item);
     }
     items.push(Item::new("scope", SCOPE, "", Action::Scope(SCOPE.into())));

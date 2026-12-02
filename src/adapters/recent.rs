@@ -98,6 +98,7 @@ fn item(session: Session) -> Result<Item, Error> {
             .filter(|s| !s.is_empty())
             .unwrap_or(session.profile_id),
     );
+    item.detail_source = Some("Recently Closed");
     Ok(item)
 }
 

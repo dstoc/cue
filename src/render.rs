@@ -22,7 +22,7 @@ pub fn visible_capacity(height: u32) -> usize {
     (height.saturating_sub(SEARCH_HEIGHT + 2 * INSET) / ROW_HEIGHT) as usize
 }
 
-fn list_width(width: u32) -> f64 {
+pub fn results_width(width: u32) -> f64 {
     if width < 600 {
         f64::from(width)
     } else {
@@ -32,14 +32,14 @@ fn list_width(width: u32) -> f64 {
 
 /// A selection needs a detail pane and room below its first metadata line.
 pub fn has_thumbnail_space(width: u32, height: u32) -> bool {
-    list_width(width) < f64::from(width) && height >= 240
+    results_width(width) < f64::from(width) && height >= 240
 }
 
 /// Returns the offset of a displayed result. Unused space and the loading bar have no target.
 pub fn row_at(palette: &Palette, width: u32, height: u32, x: f64, y: f64) -> Option<usize> {
     let inset = f64::from(INSET);
     let top = f64::from(SEARCH_HEIGHT + INSET);
-    if !(inset..list_width(width) - inset).contains(&x) || y < top {
+    if !(inset..results_width(width) - inset).contains(&x) || y < top {
         return None;
     }
     let row = ((y - top) / f64::from(ROW_HEIGHT)).floor();
@@ -188,19 +188,22 @@ fn label(ctx: &Context, text: &str, width: f64) -> Result<(), cairo::Error> {
     if available < 0.0 {
         return Ok(());
     }
-    // Find the longest UTF-8 prefix that leaves room for the ellipsis.
+    ctx.show_text(&text[..prefix_that_fits(ctx, &text, available)?])?;
+    ctx.show_text("…")
+}
+
+fn prefix_that_fits(ctx: &Context, text: &str, width: f64) -> Result<usize, cairo::Error> {
     let mut start = 0;
     let mut end = text.len();
     while start < end {
         let mid = text.ceil_char_boundary(start + (end - start).div_ceil(2));
-        if ctx.text_extents(&text[..mid])?.x_advance() <= available {
+        if ctx.text_extents(&text[..mid])?.x_advance() <= width {
             start = mid;
         } else {
             end = text.floor_char_boundary(mid - 1);
         }
     }
-    ctx.show_text(&text[..start])?;
-    ctx.show_text("…")
+    Ok(start)
 }
 
 fn loading_bar(ctx: &Context, width: f64, top: f64, elapsed: Duration) -> Result<(), cairo::Error> {
@@ -297,11 +300,91 @@ pub fn draw_with_thumbnail(
     elapsed: Duration,
     thumbnail: Option<&ImageSurface>,
 ) -> Result<(), cairo::Error> {
+    draw_with_preview(
+        ctx,
+        palette,
+        width,
+        height,
+        elapsed,
+        DetailsPreview {
+            thumbnail,
+            ..DetailsPreview::default()
+        },
+    )
+    .map(|_| ())
+}
+
+#[derive(Default)]
+pub struct DetailsPreview<'a> {
+    pub thumbnail: Option<&'a ImageSurface>,
+    pub text: Option<(&'a str, &'a str)>,
+    pub scroll: usize,
+}
+
+pub fn details_body_at(width: u32, height: u32, x: f64, y: f64) -> bool {
+    x >= results_width(width) && (137.0..f64::from(height) - 46.0).contains(&y)
+}
+
+fn enter_label(item: &Item) -> &str {
+    match &item.primary {
+        Action::Dismiss => "Close",
+        Action::Scope(_) | Action::EnterGroup => "Open",
+        Action::Run(action) => match (action.as_str(), item.icon, item.detail_source) {
+            ("focus", Icon::Tab, _) => "Switch to tab",
+            ("focus", Icon::Workspace, _) => "Switch workspace",
+            ("focus", _, _) => "Switch to window",
+            ("open-synced", _, _) => "Open locally",
+            ("restore", Icon::Tab, _) => "Reopen tab",
+            ("restore", Icon::Window, Some("Recently Closed")) => "Reopen window",
+            ("restore", Icon::Window, _) => "Restore window",
+            ("restore", _, _) => "Restore clipboard",
+            _ => &item.title,
+        },
+    }
+}
+
+fn wrapped_lines<'a>(
+    ctx: &Context,
+    body: &'a str,
+    width: f64,
+) -> Result<Vec<&'a str>, cairo::Error> {
+    let mut rows = Vec::new();
+    for mut line in body.split('\n') {
+        loop {
+            let mut probe = line.ceil_char_boundary(128.min(line.len()));
+            while probe < line.len() && ctx.text_extents(&line[..probe])?.x_advance() <= width {
+                probe = line.ceil_char_boundary((probe * 2).min(line.len()));
+            }
+            if probe == line.len() && ctx.text_extents(line)?.x_advance() <= width {
+                break;
+            }
+            let fit = prefix_that_fits(ctx, &line[..probe], width)?;
+            let fit = fit.max(line.chars().next().map_or(0, char::len_utf8));
+            let split = line[..fit]
+                .rfind(char::is_whitespace)
+                .filter(|&i| i > 0)
+                .unwrap_or(fit);
+            rows.push(&line[..split]);
+            line = line[split..].trim_start_matches(' ');
+        }
+        rows.push(line);
+    }
+    Ok(rows)
+}
+
+pub fn draw_with_preview(
+    ctx: &Context,
+    palette: &Palette,
+    width: u32,
+    height: u32,
+    elapsed: Duration,
+    preview: DetailsPreview<'_>,
+) -> Result<usize, cairo::Error> {
     ctx.save()?;
     ctx.set_operator(Operator::Clear);
     ctx.paint()?;
     ctx.set_operator(Operator::Over);
-    let list = list_width(width);
+    let list = results_width(width);
     let w = f64::from(width);
     let h = f64::from(height);
     rounded(ctx, 0.0, 0.0, w, h, 16.0);
@@ -323,6 +406,7 @@ pub fn draw_with_thumbnail(
     ctx.restore()?;
     results(ctx, palette, list, height, elapsed)?;
 
+    let mut scroll = 0;
     if list < w {
         color(ctx, PREVIEW);
         ctx.rectangle(list, f64::from(SEARCH_HEIGHT), w - list, h);
@@ -331,51 +415,118 @@ pub fn draw_with_thumbnail(
         ctx.rectangle(list, f64::from(SEARCH_HEIGHT), 1.0, h);
         ctx.fill()?;
         if let Some(item) = palette.selected_item() {
-            ctx.save()?;
-            ctx.rectangle(list + 24.0, f64::from(SEARCH_HEIGHT), w - list - 48.0, h);
-            ctx.clip();
-            color(ctx, MUTED);
-            item_icon(ctx, item, list + 24.0, 92.0)?;
-            ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
-            ctx.set_font_size(22.0);
-            color(ctx, INK);
-            ctx.move_to(list + 24.0, 147.0);
+            let x = list + 24.0;
             let text_width = w - list - 48.0;
-            label(ctx, &item.title, text_width)?;
+            let footer_top = h - 46.0;
+            ctx.save()?;
+            ctx.rectangle(x, f64::from(SEARCH_HEIGHT), text_width, h);
+            ctx.clip();
+            let clean_body = preview.text.map(|(_, body)| {
+                body.replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .replace('\t', "    ")
+                    .replace(|c: char| c != '\n' && c.is_control(), "�")
+            });
+            let title = clean_body
+                .as_deref()
+                .and_then(|body| body.lines().map(str::trim).find(|line| !line.is_empty()))
+                .unwrap_or(&item.title);
+
+            color(ctx, MUTED);
+            item_icon(ctx, item, x, 87.0)?;
+            ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Bold);
+            ctx.set_font_size(20.0);
+            color(ctx, INK);
+            ctx.move_to(x + 29.0, 104.0);
+            label(ctx, title, text_width - 29.0)?;
             ctx.select_font_face("sans-serif", FontSlant::Normal, FontWeight::Normal);
             ctx.set_font_size(14.0);
-            color(ctx, MUTED);
-            let thumbnail = thumbnail.filter(|_| has_thumbnail_space(width, height));
-            let details = std::iter::once(&item.subtitle)
-                .chain(&item.metadata)
-                .chain(&item.preview_details)
-                .filter(|line| !line.is_empty() && (thumbnail.is_none() || **line != item.title));
-            let last_baseline = if thumbnail.is_some() {
-                h - 63.0
-            } else {
-                h - 8.0
-            };
-            let mut image_top = 169.0;
-            for (line, detail) in details.enumerate() {
-                let baseline = 177.0 + 23.0 * line as f64;
-                if baseline > last_baseline {
-                    break;
+
+            if let (Some((mime, _)), Some(body)) = (preview.text, clean_body.as_deref()) {
+                color(ctx, MUTED);
+                ctx.move_to(x, 127.0);
+                label(ctx, mime, text_width)?;
+                let lines = wrapped_lines(ctx, body, text_width - 5.0)?;
+                let capacity = ((footer_top - 143.0) / 20.0).floor().max(0.0) as usize;
+                scroll = preview.scroll.min(lines.len().saturating_sub(capacity));
+                ctx.save()?;
+                ctx.rectangle(x, 137.0, text_width, (footer_top - 137.0).max(0.0));
+                ctx.clip();
+                color(ctx, INK);
+                for (line, text) in lines.iter().skip(scroll).take(capacity).enumerate() {
+                    ctx.move_to(x, 151.0 + 20.0 * line as f64);
+                    ctx.show_text(text)?;
                 }
-                ctx.move_to(list + 24.0, baseline);
-                label(ctx, detail, text_width)?;
-                image_top = baseline + 15.0;
+                if lines.len() > capacity && capacity > 0 {
+                    let track = footer_top - 140.0;
+                    let knob = (track * capacity as f64 / lines.len() as f64).max(8.0);
+                    let offset = (track - knob) * scroll as f64 / (lines.len() - capacity) as f64;
+                    color(ctx, RULE);
+                    ctx.rectangle(x + text_width - 2.0, 138.0 + offset, 2.0, knob);
+                    ctx.fill()?;
+                }
+                ctx.restore()?;
+            } else {
+                let thumbnail = preview
+                    .thumbnail
+                    .filter(|_| has_thumbnail_space(width, height));
+                let mut metadata = item.metadata.join(" · ");
+                if let Some(source) = item.detail_source {
+                    metadata = if metadata.is_empty() {
+                        source.into()
+                    } else {
+                        format!("{source} · {metadata}")
+                    };
+                }
+                let details = std::iter::once(item.subtitle.as_str())
+                    .chain(std::iter::once(metadata.as_str()))
+                    .chain(item.preview_details.iter().map(String::as_str))
+                    .filter(|line| {
+                        !line.is_empty() && (thumbnail.is_none() || *line != item.title)
+                    });
+                let mut image_top = 119.0;
+                color(ctx, MUTED);
+                for (line, detail) in details.enumerate() {
+                    let baseline = 127.0 + 21.0 * line as f64;
+                    if baseline > footer_top - if thumbnail.is_some() { 50.0 } else { 4.0 } {
+                        break;
+                    }
+                    ctx.move_to(x, baseline);
+                    label(ctx, detail, text_width)?;
+                    image_top = baseline + 12.0;
+                }
+                if let Some(image) = thumbnail {
+                    let image_width = f64::from(image.width());
+                    let image_height = f64::from(image.height());
+                    let fit = (text_width / image_width)
+                        .min((footer_top - image_top) / image_height)
+                        .min(1.0);
+                    ctx.save()?;
+                    ctx.translate(x, image_top);
+                    ctx.scale(fit, fit);
+                    ctx.set_source_surface(image, 0.0, 0.0)?;
+                    ctx.rectangle(0.0, 0.0, image_width, image_height);
+                    ctx.fill()?;
+                    ctx.restore()?;
+                }
             }
-            if let Some(image) = thumbnail {
-                let width = f64::from(image.width());
-                let height = f64::from(image.height());
-                let fit = (text_width / width)
-                    .min((h - 8.0 - image_top) / height)
-                    .min(1.0);
-                ctx.translate(list + 24.0, image_top);
-                ctx.scale(fit, fit);
-                ctx.set_source_surface(image, 0.0, 0.0)?;
-                ctx.rectangle(0.0, 0.0, width, height);
-                ctx.fill()?;
+            if footer_top >= 110.0 {
+                let more = !item.alternatives.is_empty();
+                let right = w - if more { 53.0 } else { 24.0 };
+                let action = enter_label(item);
+                color(ctx, CARET);
+                let action_text = cairo_text(action);
+                let button = (ctx.text_extents(&action_text)?.x_advance() + 20.0).min(right - x);
+                rounded(ctx, right - button, footer_top + 4.0, button, 27.0, 6.0);
+                ctx.set_line_width(1.0);
+                ctx.stroke()?;
+                ctx.move_to(right - button + 10.0, footer_top + 22.0);
+                label(ctx, action, button - 20.0)?;
+                if more {
+                    color(ctx, MUTED);
+                    ctx.move_to(w - 43.0, footer_top + 21.0);
+                    ctx.show_text("…")?;
+                }
             }
             ctx.restore()?;
         }
@@ -386,5 +537,6 @@ pub fn draw_with_thumbnail(
     rounded(ctx, 0.5, 0.5, (w - 1.0).max(0.0), (h - 1.0).max(0.0), 15.5);
     ctx.set_line_width(1.0);
     ctx.stroke()?;
-    ctx.restore()
+    ctx.restore()?;
+    Ok(scroll)
 }

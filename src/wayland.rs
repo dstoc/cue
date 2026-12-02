@@ -5,7 +5,9 @@ mod session;
 use std::{collections::HashMap, error::Error, time::Instant};
 
 use crate::pairing::Candidate;
-use crate::providers::{CLIPBOARD, Jobs, RECENT, SYNCED, Source};
+use crate::providers::{
+    CLIPBOARD, Jobs, PreviewJob, PreviewResult, PreviewTarget, RECENT, SYNCED, Source,
+};
 use cairo::{Context, Format, ImageSurface};
 use calloop::{EventLoop, LoopHandle, RegistrationToken, channel};
 use calloop_wayland_source::WaylandSource;
@@ -97,7 +99,7 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
         opened,
         palette,
         size: None,
-        thumbnail: Thumbnail::default(),
+        preview: Preview::default(),
         dirty: true,
         awaiting_frame: false,
         exit: None,
@@ -122,7 +124,7 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
         if let Some(effect) = overlay.exit.take() {
             break effect;
         }
-        overlay.update_thumbnail();
+        overlay.update_preview();
         if overlay.dirty
             && !overlay.awaiting_frame
             && let Some((width, height)) = overlay.size
@@ -145,11 +147,13 @@ fn request_available_size(layer: &LayerSurface) {
 }
 
 #[derive(Default)]
-struct Thumbnail {
-    selected: Option<String>,
+struct Preview {
+    selected: Option<PreviewTarget>,
     image: Option<ImageSurface>,
+    text: Option<(String, String)>,
+    scroll: usize,
     pending: bool,
-    worker: Option<crate::providers::ThumbnailJob>,
+    worker: Option<PreviewJob>,
 }
 
 struct Overlay {
@@ -163,7 +167,7 @@ struct Overlay {
     scale: Scale,
     layer: LayerSurface,
     palette: Palette,
-    thumbnail: Thumbnail,
+    preview: Preview,
     size: Option<(u32, u32)>,
     dirty: bool,
     awaiting_frame: bool,
@@ -285,49 +289,72 @@ impl Overlay {
         }
     }
 
-    fn update_thumbnail(&mut self) {
+    fn scroll_details(&mut self, lines: isize) {
+        if self.preview.text.is_some() {
+            self.preview.scroll = self.preview.scroll.saturating_add_signed(lines);
+        }
+    }
+
+    fn update_preview(&mut self) {
         let target = self
             .size
             .filter(|&(w, h)| render::has_thumbnail_space(w, h))
             .and_then(|_| self.palette.selected_result())
             .filter(|(source, _)| *source == CLIPBOARD)
-            .and_then(|(_, item)| richclip::thumbnail::target(item));
-        if self.thumbnail.selected.as_deref() != target {
-            self.thumbnail.selected = target.map(str::to_owned);
-            self.thumbnail.image = None;
-            self.thumbnail.pending = target.is_some();
+            .and_then(|(_, item)| {
+                richclip::thumbnail::target(item)
+                    .map(|id| PreviewTarget::Image(id.into()))
+                    .or_else(|| {
+                        richclip::text_target(item).map(|(id, mime)| PreviewTarget::Text {
+                            id: id.into(),
+                            mime: mime.into(),
+                        })
+                    })
+            });
+        if self.preview.selected != target {
+            self.preview.pending = target.is_some();
+            self.preview.selected = target;
+            self.preview.image = None;
+            self.preview.text = None;
+            self.preview.scroll = 0;
             self.dirty = true;
-            if let Some(job) = &self.thumbnail.worker {
+            if let Some(job) = &self.preview.worker {
                 // Reap off the input path. The latest selection starts after this worker closes.
                 job.cancel();
             }
         }
-        if !self.thumbnail.pending || self.thumbnail.worker.is_some() {
+        if !self.preview.pending || self.preview.worker.is_some() {
             return;
         }
-        self.thumbnail.pending = false;
-        let Some(id) = self.thumbnail.selected.clone() else {
+        self.preview.pending = false;
+        let Some(id) = self.preview.selected.clone() else {
             return;
         };
-        let (job, reply) = crate::providers::ThumbnailJob::start(id.clone());
+        let (job, reply) = PreviewJob::start(id.clone());
         if self
             .handle
             .insert_source(reply, move |event, _, overlay| match event {
-                channel::Event::Msg(image) => {
-                    if !overlay.thumbnail.pending
-                        && overlay.thumbnail.selected.as_ref() == Some(&id)
-                    {
-                        overlay.thumbnail.image = image.map(|image| image.into_inner());
+                channel::Event::Msg(result) => {
+                    if !overlay.preview.pending && overlay.preview.selected.as_ref() == Some(&id) {
+                        match result {
+                            Some(PreviewResult::Image(image)) => {
+                                overlay.preview.image = Some(image.into_inner())
+                            }
+                            Some(PreviewResult::Text { mime, body }) => {
+                                overlay.preview.text = Some((mime, body))
+                            }
+                            None => {}
+                        }
                         overlay.dirty = true;
                     }
                 }
                 channel::Event::Closed => {
-                    overlay.thumbnail.worker.take();
+                    overlay.preview.worker.take();
                 }
             })
             .is_ok()
         {
-            self.thumbnail.worker = Some(job);
+            self.preview.worker = Some(job);
         }
     }
 
@@ -340,13 +367,21 @@ impl Overlay {
             f64::from(px_width) / f64::from(width),
             f64::from(px_height) / f64::from(height),
         );
-        render::draw_with_thumbnail(
+        self.preview.scroll = render::draw_with_preview(
             &context,
             &self.palette,
             width,
             height,
             self.opened.elapsed(),
-            self.thumbnail.image.as_ref(),
+            render::DetailsPreview {
+                thumbnail: self.preview.image.as_ref(),
+                text: self
+                    .preview
+                    .text
+                    .as_ref()
+                    .map(|(mime, body)| (mime.as_str(), body.as_str())),
+                scroll: self.preview.scroll,
+            },
         )?;
         drop(context);
         let (buffer, canvas) = self.pool.create_buffer(

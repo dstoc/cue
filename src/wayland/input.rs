@@ -119,6 +119,8 @@ impl Overlay {
                 let effect = self.palette.activate(modifiers.ctrl);
                 self.apply(effect);
             }
+            Keysym::Page_Up if self.preview.text.is_some() => self.scroll_details(-8),
+            Keysym::Page_Down if self.preview.text.is_some() => self.scroll_details(8),
             Keysym::Up => self.palette.move_selection(-1),
             Keysym::Down => self.palette.move_selection(1),
             Keysym::Left => self.palette.move_left(),
@@ -272,12 +274,17 @@ impl PointerHandler for Overlay {
                     };
                     let rows = input.wheel_fraction.trunc();
                     input.wheel_fraction -= rows;
-                    if rows != 0.0 {
-                        self.palette.scroll(rows as isize);
-                        self.dirty = true;
-                    }
                     if vertical.stop {
                         input.wheel_fraction = 0.0;
+                    }
+                    if rows != 0.0 {
+                        let (x, y) = event.position;
+                        if render::details_body_at(width, height, x, y) {
+                            self.scroll_details(rows as isize);
+                        } else if x < render::results_width(width) {
+                            self.palette.scroll(rows as isize);
+                        }
+                        self.dirty = true;
                     }
                 }
                 _ => {}

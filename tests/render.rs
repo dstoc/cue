@@ -41,6 +41,26 @@ impl Frame {
         name: &str,
         elapsed: Duration,
     ) -> Self {
+        Self::with_preview(
+            palette,
+            width,
+            height,
+            scale,
+            name,
+            elapsed,
+            Default::default(),
+        )
+    }
+
+    fn with_preview(
+        palette: &mut Palette,
+        width: u32,
+        height: u32,
+        scale: f64,
+        name: &str,
+        elapsed: Duration,
+        preview: render::DetailsPreview<'_>,
+    ) -> Self {
         let mut surface = ImageSurface::create(
             Format::ARgb32,
             (f64::from(width) * scale).ceil() as i32,
@@ -50,7 +70,7 @@ impl Frame {
         let ctx = Context::new(&surface).unwrap();
         ctx.scale(scale, scale);
         palette.set_capacity(render::visible_capacity(height));
-        render::draw(&ctx, palette, width, height, elapsed).unwrap();
+        render::draw_with_preview(&ctx, palette, width, height, elapsed, preview).unwrap();
         drop(ctx);
         if let Some(dir) = env::var_os("CUE_SCREENSHOT_DIR") {
             let path = PathBuf::from(dir);
@@ -205,8 +225,8 @@ fn scoped_search_shows_the_scope_and_selected_item_metadata() {
     };
     assert!(has_text(54, 145, 24, 39, 0xffc6dea8), "scope label");
     assert!(has_text(56, 220, 100, 112, 0xfff1f0e7), "row subtitle");
-    assert!(has_text(494, 720, 164, 178, 0xffacafa2), "preview URL");
-    assert!(has_text(494, 660, 187, 201, 0xffacafa2), "preview profile");
+    assert!(has_text(494, 720, 114, 128, 0xffacafa2), "preview URL");
+    assert!(has_text(494, 660, 135, 149, 0xffacafa2), "preview profile");
 }
 
 #[test]
@@ -286,7 +306,7 @@ fn clipboard_mime_types_appear_as_separate_lines_in_the_detail_pane() {
     };
     let empty = draw(&mut p, &[], "clipboard-without-formats-125");
     let multi = draw(&mut p, &["image/png", "image/tiff"], "clipboard-mime-125");
-    for top in [164, 187] {
+    for top in [114, 135] {
         let has_text = |frame: &Frame| {
             (top..top + 14).any(|y| (494..650).any(|x| frame.pixel(x, y) == 0xffacafa2))
         };
@@ -334,7 +354,7 @@ fn each_result_kind_has_a_distinct_glyph_in_the_list_and_preview() {
             let gutter_y = 72 + 5 * 48;
             assert!((9..120).all(|x| frame.pixel(x, gutter_y) == 0xff242620));
             let list = mask(22, 85 + i as u32 * 48, 0xff455740);
-            let preview = mask(493, 91, 0xff20221d);
+            let preview = mask(493, 87, 0xff20221d);
             assert!(list.contains(&true) && preview.contains(&true));
             assert!(list_glyphs.insert(list), "duplicate result glyph at {i}");
             assert!(
@@ -423,7 +443,87 @@ fn recent_previews_show_the_tab_url_and_the_windows_profile() {
     let window = Frame::draw(&mut palette, 840, 464, 1.25, "recent-window-125");
     let has_detail =
         |frame: &Frame, y| (y..y + 17).any(|y| (494..800).any(|x| frame.pixel(x, y) == 0xffacafa2));
-    assert!(!has_detail(&shortcut, 163));
-    assert!(has_detail(&tab, 163) && has_detail(&tab, 186));
-    assert!(has_detail(&window, 163) && !has_detail(&window, 186));
+    assert!(!has_detail(&shortcut, 112));
+    assert!(has_detail(&tab, 112) && has_detail(&tab, 133));
+    assert!(has_detail(&window, 112) && !has_detail(&window, 133));
+}
+
+#[test]
+fn long_clipboard_title_and_footer_stay_fixed_while_the_body_scrolls() {
+    let mut palette = Palette::empty();
+    let ticket = palette.start_snapshot("clipboard");
+    let mut item = Item::new(
+        "clip",
+        "History label",
+        "Clipboard History",
+        Action::Run("restore".into()),
+    );
+    item.icon = Icon::Clipboard;
+    palette.finish_snapshot(ticket, Ok(vec![item]));
+    let title = "This first non-blank line is long enough to wrap in the body and ellipsize in the details title";
+    let body = format!(
+        "   \n{title}\n\n{}",
+        (1..=48)
+            .map(|i| format!("Line {i:02} • Kept as its own line\n"))
+            .collect::<String>()
+    );
+    let mut draw = |scroll, name| {
+        Frame::with_preview(
+            &mut palette,
+            840,
+            464,
+            1.25,
+            name,
+            Duration::ZERO,
+            render::DetailsPreview {
+                text: Some(("text/plain", &body)),
+                scroll,
+                ..Default::default()
+            },
+        )
+    };
+    let top = draw(0, "clipboard-text-125");
+    let scrolled = draw(8, "clipboard-text-scrolled-125");
+    let row = |y| (f64::from(y) * 1.25) as usize * top.stride;
+    assert_eq!(top.pixels[..row(137)], scrolled.pixels[..row(137)]);
+    assert_eq!(top.pixels[row(418)..], scrolled.pixels[row(418)..]);
+    assert_ne!(
+        top.pixels[row(140)..row(418)],
+        scrolled.pixels[row(140)..row(418)]
+    );
+    assert!((429..440).any(|y| (650..821).any(|x| top.pixel(x, y) == 0xffc6dea8)));
+}
+
+#[test]
+fn current_and_synced_tabs_render_distinct_metadata_and_action_labels() {
+    let live =
+        cue::adapters::chrome::tabs(Some(0), include_bytes!("fixtures/chromectl-v1/tabs.json"))
+            .unwrap();
+    let synced = cue::adapters::synced::list(
+        Some(0),
+        include_bytes!("fixtures/chromectl-v1/synced-tabs.json"),
+    )
+    .unwrap();
+    for (name, row, source) in [
+        (
+            "open-tab-125",
+            live.items.into_iter().next().unwrap(),
+            "Chrome Tabs",
+        ),
+        (
+            "synced-tab-125",
+            synced.items.into_iter().next().unwrap(),
+            "Synced Tabs",
+        ),
+    ] {
+        assert_eq!(row.detail_source, Some(source));
+        assert_eq!(row.icon, Icon::Tab);
+        assert!(!row.subtitle.is_empty() && !row.metadata.is_empty());
+        let mut palette = Palette::empty();
+        let ticket = palette.start_snapshot("browser");
+        palette.finish_snapshot(ticket, Ok(vec![row]));
+        let f = Frame::draw(&mut palette, 840, 464, 1.25, name);
+        assert!((120..128).any(|y| (494..810).any(|x| f.pixel(x, y) == 0xffacafa2)));
+        assert!((135..149).any(|y| (494..810).any(|x| f.pixel(x, y) == 0xffacafa2)));
+    }
 }

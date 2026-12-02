@@ -203,7 +203,7 @@ fn actual_png_draws_below_mime_details_at_both_scales_and_disappears_in_compact_
             let (left, top, right, bottom) = bounds.unwrap();
             assert!(left as f64 >= (f64::from(width) * 0.56 + 23.) * scale);
             assert!(
-                top as f64 >= 192. * scale && (bottom as f64) < (f64::from(height) - 8.) * scale
+                top as f64 >= 139. * scale && (bottom as f64) < (f64::from(height) - 46.) * scale
             );
             assert!((right - left).abs_diff(2 * (bottom - top)) <= 3);
         } else {

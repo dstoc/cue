@@ -105,6 +105,7 @@ pub fn run() -> Result<(Effect, Option<Candidate>)> {
         exit: None,
         input_error: None,
         restore: None,
+        removal: None,
         scope_job: None,
     };
     WaylandSource::new(conn.clone(), queue)
@@ -175,6 +176,7 @@ struct Overlay {
     exit: Option<Effect>,
     input_error: Option<Box<dyn Error>>,
     restore: Option<(RegistrationToken, Jobs)>,
+    removal: Option<Jobs>,
     scope_job: Option<(RegistrationToken, Jobs)>,
 }
 
@@ -240,6 +242,13 @@ impl Overlay {
             } if action == "restore" => {
                 self.restore_clipboard(id);
             }
+            Effect::Run {
+                provider: CLIPBOARD,
+                id,
+                action,
+            } if action == "delete" => {
+                self.remove_clipboard_item(id);
+            }
             terminal => {
                 self.cancel_restore();
                 self.exit.get_or_insert(terminal);
@@ -257,7 +266,7 @@ impl Overlay {
     }
 
     fn restore_clipboard(&mut self, id: String) {
-        if self.restore.is_some() || self.exit.is_some() {
+        if self.restore.is_some() || self.removal.is_some() || self.exit.is_some() {
             return;
         }
         let mut job = Jobs::default();
@@ -286,6 +295,38 @@ impl Overlay {
             Err(_) => self
                 .palette
                 .report_action_error("Could not confirm the clipboard restore."),
+        }
+    }
+
+    fn remove_clipboard_item(&mut self, id: String) {
+        if self.removal.is_some() || self.restore.is_some() || self.exit.is_some() {
+            return;
+        }
+        let mut job = Jobs::default();
+        let mut outcome = Err(AdapterError::Unavailable);
+        match self.handle.insert_source(
+            job.delete(id.clone()),
+            move |event, _, overlay| match event {
+                channel::Event::Msg(result) => outcome = result,
+                channel::Event::Closed => {
+                    overlay.removal.take();
+                    match outcome {
+                        Ok(()) => overlay.palette.finish_removal(CLIPBOARD, &id),
+                        Err(error) => overlay
+                            .palette
+                            .report_action_error(richclip::delete_error(error)),
+                    }
+                    overlay.dirty = true;
+                }
+            },
+        ) {
+            Ok(_) => {
+                self.removal = Some(job);
+                self.palette.report_action_error("Removing clipboard item…");
+            }
+            Err(_) => self
+                .palette
+                .report_action_error(richclip::delete_error(AdapterError::Unavailable)),
         }
     }
 

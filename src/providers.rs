@@ -269,6 +269,18 @@ impl Jobs {
         })
     }
 
+    pub fn delete(&mut self, id: String) -> Channel<Result<(), Error>> {
+        self.spawn("delete", move |cancel| {
+            let args = richclip::delete_args(&id)?;
+            let out = richclip_command(&args, 4096, cancel)?;
+            match out.status.code() {
+                Some(0) => Ok(()),
+                Some(2) => Err(Error::StaleTarget),
+                _ => Err(Error::Unavailable),
+            }
+        })
+    }
+
     fn spawn<T: Send + 'static>(
         &mut self,
         name: &str,

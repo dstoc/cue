@@ -94,6 +94,7 @@ impl SeatHandler for Overlay {
 impl Overlay {
     fn key(&mut self, kb: &WlKeyboard, event: KeyEvent, repeated: bool) {
         if self.exit.is_some()
+            || self.removal.is_some()
             || repeated
                 && matches!(
                     event.keysym,
@@ -232,6 +233,9 @@ impl PointerHandler for Overlay {
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
+        if self.removal.is_some() {
+            return;
+        }
         let Some((width, height)) = self.size else {
             return;
         };
@@ -240,6 +244,18 @@ impl PointerHandler for Overlay {
                 continue;
             }
             match event.kind {
+                PointerEventKind::Press { button: 0x110, .. }
+                    if render::details_actions_at(
+                        &self.palette,
+                        width,
+                        height,
+                        event.position.0,
+                        event.position.1,
+                    ) =>
+                {
+                    let effect = self.palette.activate(true);
+                    self.apply(effect);
+                }
                 PointerEventKind::Motion { .. } | PointerEventKind::Press { button: 0x110, .. } => {
                     if let Some(row) = render::row_at(
                         &self.palette,

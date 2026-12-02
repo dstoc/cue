@@ -124,6 +124,78 @@ def test(cue, runtime):
              if w["id"] not in known and w["workspace"] == workspace), None))
         return window, log
 
+    def single_palette(output):
+        # The normal Stile F8 binding opens the first instance.
+        open_palette()
+        run("wtype", "Reference")
+        eventually("both initial provider queries completed",
+                   lambda: clip_calls.stat().st_size and calls.stat().st_size)
+        before = eventually("settled first palette", lambda: selected_frame(output))
+        request_offsets = (clip_calls.stat().st_size, calls.stat().st_size)
+        # A pathname alias must identify the same connected display.
+        alias = runtime / "same-display"
+        alias.symlink_to(env["WAYLAND_DISPLAY"])
+        duplicate = start(cue, env={**env, "WAYLAND_DISPLAY": str(alias)},
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout, stderr = duplicate.communicate(timeout=3)
+        assert duplicate.returncode == 0 and not stdout and not stderr
+        run("wtype", "-k", "F8")
+        time.sleep(0.16)
+        assert not different(before, frame(output)), "duplicate launch disturbed the first palette"
+        assert request_offsets == (clip_calls.stat().st_size, calls.stat().st_size)
+        assert stile("get", "state")["exclusive_layer_focus"]
+
+        # A second compositor gets a different socket in the same private runtime directory.
+        peer_env = {**env, "WLR_HEADLESS_OUTPUTS": "1"}
+        peer_env.pop("WAYLAND_DISPLAY")
+        peer = start("river", "-no-xwayland", "-c",
+                     'echo "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/independent-display"', env=peer_env)
+        marker = runtime / "independent-display"
+        peer_env["WAYLAND_DISPLAY"] = eventually(
+            "independent display socket", lambda: marker.exists() and marker.read_text().strip())
+        assert peer_env["WAYLAND_DISPLAY"] != env["WAYLAND_DISPLAY"]
+        peer_stile = start("stile", "run", "--session", "nested", "--config", config, env=peer_env)
+
+        def peer_focused():
+            result = subprocess.run(["stile", "get", "state"], env=peer_env,
+                                    capture_output=True, timeout=3)
+            return result.returncode == 0 and bool(json.loads(result.stdout)["result"]["exclusive_layer_focus"])
+
+        peer_keyboard = start("wtype", "-", stdin=subprocess.PIPE, env=peer_env)
+        independent = start(cue, env=peer_env, stderr=subprocess.PIPE)
+        eventually("palette in independent Wayland session", peer_focused)
+        assert not different(before, frame(output))
+        subprocess.run(["wtype", "-k", "Escape"], env=peer_env, check=True, timeout=3)
+        assert independent.wait(timeout=3) == 0
+        assert not independent.stderr.read()
+        for process in (peer_keyboard, peer_stile, peer):
+            process.terminate()
+            process.wait(timeout=3)
+
+        run("wtype", "-k", "Escape")
+        eventually("normal dismissal released focus", lambda: not stile("get", "state")["exclusive_layer_focus"])
+
+        offset = clip_calls.stat().st_size
+        contenders = [start(cue, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+        eventually("exactly one concurrent launcher returned",
+                   lambda: sum(child.poll() is not None for child in contenders) == 1)
+        winner, = [child for child in contenders if child.poll() is None]
+        loser, = [child for child in contenders if child is not winner]
+        assert loser.returncode == 0 and loser.communicate(timeout=1) == (b"", b"")
+        eventually("winner acquired focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+        eventually("winner started providers", lambda: clip_calls.stat().st_size > offset)
+        requests = clip_calls.read_bytes()[offset:].splitlines()
+        assert [json.loads(row) for row in requests] == [["list", "--json", "--limit", "50"]]
+        # The fixture terminates its own child to prove the kernel releases the claim.
+        winner.terminate()
+        winner.wait(timeout=3)
+        eventually("interrupted palette released focus", lambda: not stile("get", "state")["exclusive_layer_focus"])
+        open_palette()
+        run("wtype", "-k", "Escape")
+        eventually("relaunch after termination closed normally", lambda: not stile("get", "state")["exclusive_layer_focus"])
+        print("One palette per Wayland socket: F8, alias, concurrent launch, independent session and relaunch passed.",
+              flush=True)
+
     def key_reached(log, char):
         return f"utf8: '{char}'" in log.read_text()
 
@@ -816,6 +888,7 @@ def test(cue, runtime):
         second = (other, peer["visible_workspace"], neighbor, peer_log)
         exercise(first, second, "q", "z")
         exercise(second, first, "b", "j")
+        single_palette(other)
         hidden_dest = (output, 40, hidden, hidden_log)
         assert any(w["id"] == hidden and not w["visible"] for w in stile("get", "windows"))
         open_palette()

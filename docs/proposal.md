@@ -231,7 +231,7 @@ The compositor should be responsible for the global shortcut that invokes the pa
 
 ## Process lifecycle
 
-Start Cue as a new process on each invocation. Draw the input and accept typing without waiting for providers. Exit when the palette closes. Measure shortcut-to-usable-input latency before considering a resident process.
+Start Cue as a new process on each invocation. After connecting to Wayland, claim the display before opening a surface or starting providers. A second invocation on the same display exits successfully and leaves the first palette in place. The operating system releases the lock when the palette exits. Draw the input and accept typing without waiting for providers. Exit when the palette closes. Measure shortcut-to-usable-input latency before considering a resident process.
 
 ## Non-goals
 

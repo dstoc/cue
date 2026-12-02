@@ -194,3 +194,41 @@ fn mixed_success_and_failure_envelopes_are_rejected_for_both_exit_codes() {
         ));
     }
 }
+
+#[test]
+fn single_window_restore_requires_distinct_titles_and_an_inactive_exact_tab() {
+    let sample = serde_json::json!({
+        "schema_version": 1, "warnings": [],
+        "tabs": [
+            {"tab_ref": "old", "profile_id": "P", "profile_label": null, "window_id": 2,
+             "tab_id": 1, "active": true, "title": "Original", "url": "", "last_accessed_ms": null},
+            {"tab_ref": "next", "profile_id": "P", "profile_label": null, "window_id": 2,
+             "tab_id": 2, "active": false, "title": "Selected", "url": "", "last_accessed_ms": null}
+        ]
+    });
+    let observe = |value: &serde_json::Value, selected| {
+        chrome::tab_title_transition(
+            Some(0),
+            &serde_json::to_vec(value).unwrap(),
+            "P",
+            2,
+            selected,
+        )
+    };
+    assert_eq!(
+        observe(&sample, "next"),
+        Some(("Original".into(), "Selected".into()))
+    );
+    assert_eq!(observe(&sample, "old"), None);
+    for (field, value) in [
+        ("title", serde_json::json!("Original")),
+        ("title", serde_json::json!("")),
+        ("profile_id", serde_json::json!("decoy")),
+        ("window_id", serde_json::json!(3)),
+        ("active", serde_json::json!(true)),
+    ] {
+        let mut changed = sample.clone();
+        changed["tabs"][1][field] = value;
+        assert_eq!(observe(&changed, "next"), None);
+    }
+}

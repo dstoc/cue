@@ -604,7 +604,8 @@ if __name__ == "__main__":
     parser.add_argument("--shared", type=Path, default=None)
     parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected",
                                           "dimensions", "nonchrome", "nonchrome-off", "stash-distinct", "stash-equal",
-                                          "stash-changed", "stash-old", "stash-off"),
+                                          "stash-changed", "stash-old", "stash-off", "stash-single", "stash-single-changed",
+                                          "stash-single-decoy"),
                         default="cross")
     parser.add_argument("--recent-sessions", type=Path,
                         help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")

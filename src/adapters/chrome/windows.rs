@@ -44,6 +44,14 @@ impl WindowObservation {
         self.focused.as_deref()
     }
 
+    pub fn single_window(&self) -> Option<(&str, &str, i32)> {
+        if self.connections.windows.len() != 1 || self.connections.epochs.len() != 1 {
+            return None;
+        }
+        let (reference, (profile, window)) = self.connections.windows.first_key_value()?;
+        Some((reference, profile, *window))
+    }
+
     /// Available when every observed window supplied a valid pair of dimensions.
     pub fn window_dimensions(&self) -> Option<&WindowDimensions> {
         self.dimensions.as_ref()

@@ -135,3 +135,13 @@ fn unanchored_assignment_rejects_competing_unselected_windows() {
     let single: WindowSizes = [("a".into(), (900, 600))].into();
     assert_eq!(window_by_size(&single, &single, None, "a", true), None);
 }
+
+#[test]
+fn single_window_size_corroborates_only_comparable_scales() {
+    assert!(compatible_size((755, 453), (723, 411)));
+    assert!(compatible_size((1804, 1382), (1772, 1340)));
+    assert!(compatible_size((1385, 1044), (1353, 1002)));
+    assert!(!compatible_size((755, 453), (530, 301)));
+    assert!(!compatible_size((720, 450), (723, 411)));
+    assert!(!compatible_size((755, 505), (723, 411)));
+}

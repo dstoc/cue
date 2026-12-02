@@ -21,6 +21,7 @@ pub struct Candidate {
     other: Option<Ordinary>,
     desktop_sizes: Option<ChromeSizes>,
     expires: Instant,
+    expected_title: Option<String>,
 }
 
 fn windows(deadline: Instant) -> Option<Output> {
@@ -50,7 +51,7 @@ impl Candidate {
         let mut desktop = Desktop::connect()?;
         let ordinary = desktop.ordinary(deadline)?;
         // Starting in another application requires a complete Chrome inventory.
-        // Skip the browser calls when Stile has fewer than two eligible Chrome windows.
+        // Skip the browser calls if Stile has no eligible Chrome inventory.
         let outside_sizes = if ordinary.is_chrome() {
             None
         } else {
@@ -106,11 +107,55 @@ impl Candidate {
             other,
             desktop_sizes,
             expires: start + MAX_AGE,
+            expected_title: None,
         })
     }
 
     pub fn is_fresh(&self) -> bool {
         Instant::now() < self.expires
+    }
+
+    /// This extra profile-scoped read is only needed for a single stashed window.
+    /// Take it after releasing the overlay and before activating the exact tab.
+    pub fn prepare_single_restore(&mut self, tab_ref: &str) {
+        self.expected_title = self.single_transition(tab_ref);
+    }
+
+    fn single_transition(&mut self, tab_ref: &str) -> Option<String> {
+        let desktop = self.desktop_sizes.as_ref()?;
+        let (_, observed, app, native_title) = desktop.single_stashed()?;
+        let (reference, profile, window) = self.browser.single_window()?;
+        let outer = *self.browser.window_dimensions()?.get(reference)?;
+        if !compatible_size(outer, observed) {
+            return None;
+        }
+        let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
+        let output = capture(
+            OsStr::new("chromectl"),
+            &["--profile", profile, "tabs", "--json"],
+            256 * 1024,
+            deadline.checked_duration_since(Instant::now())?,
+            &AtomicBool::new(false),
+        )
+        .ok()?;
+        let (before, after) = chrome::tab_title_transition(
+            output.status.code(),
+            &output.stdout,
+            profile,
+            window,
+            tab_ref,
+        )?;
+        let suffix = match app {
+            "google-chrome" | "google-chrome-stable" => " - Google Chrome",
+            "chromium" | "chromium-browser" => " - Chromium",
+            _ => return None,
+        };
+        if native_title.strip_suffix(suffix) != Some(&before)
+            || self.desktop.chrome_sizes(&self.ordinary, deadline).as_ref() != Some(desktop)
+        {
+            return None;
+        }
+        Some(after + suffix)
     }
 
     /// The tab may have moved after listing. Only Chrome's activation receipt names its window.
@@ -143,6 +188,24 @@ impl Candidate {
         else {
             return;
         };
+        if stile.single_stashed().is_some() {
+            if let Some(title) = self.expected_title.take()
+                && self
+                    .browser
+                    .single_window()
+                    .is_some_and(|(ref_id, _, _)| ref_id == reference)
+                && windows(deadline).is_some_and(|out| {
+                    self.browser
+                        .live_dimensions(out.status.code(), &out.stdout)
+                        .as_ref()
+                        == Some(chrome)
+                })
+            {
+                self.desktop
+                    .restore_after_title_change(&self.ordinary, stile, title, deadline);
+            }
+            return;
+        }
         let anchor = self
             .browser
             .focused_ref()
@@ -173,6 +236,16 @@ impl Candidate {
 }
 
 type Size = (u16, u16);
+
+// Chrome includes its frame. Require near-equal sizes on the same scale, with
+// at most one eighth of the outer dimension accounting for decorations on either axis.
+fn compatible_size(outer: Size, observed: Size) -> bool {
+    [(outer.0, observed.0), (outer.1, observed.1)]
+        .into_iter()
+        .all(|(outer, content)| {
+            outer >= content && u32::from(outer - content) * 8 <= u32::from(outer)
+        })
+}
 
 fn offset(outer: Size, observed: Size) -> (i32, i32) {
     (

@@ -145,12 +145,18 @@ impl Candidate {
             window,
             tab_ref,
         )?;
-        let suffix = match app {
-            "google-chrome" | "google-chrome-stable" => " - Google Chrome",
-            "chromium" | "chromium-browser" => " - Chromium",
-            _ => return None,
-        };
-        if native_title.strip_suffix(suffix) != Some(&before)
+        let suffix = native_title.strip_prefix(&before)?;
+        let recognized_title = matches!(
+            (app, suffix),
+            (
+                "google-chrome" | "google-chrome-stable",
+                " - Google Chrome" | " - Google Chrome for Testing"
+            ) | (
+                "chromium" | "chromium-browser",
+                " - Chromium" | " - Google Chrome for Testing"
+            )
+        );
+        if !recognized_title
             || self.desktop.chrome_sizes(&self.ordinary, deadline).as_ref() != Some(desktop)
         {
             return None;

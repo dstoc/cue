@@ -209,7 +209,12 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
             def target():
                 return next(w for w in stile("get", "windows") if w["id"] == target_id)
             activate_page("Apricot")
-            wait("confirmed native initial Chrome title", lambda: target()["title"] == "Apricot - Google Chrome")
+            expected_titles = {"Apricot - Google Chrome", "Apricot - Google Chrome for Testing", "Apricot - Chromium"}
+            try:
+                wait("confirmed native initial Chrome title", lambda: target()["title"] in expected_titles)
+            finally:
+                row = target()
+                print(f"Single Chrome fixture native title: {row['title']!r} ({row['app_id']}).", flush=True)
             stile("workspace", str(target_output["visible_workspace"]))
             stile("floats", "stash")
             wait("target stashed", lambda: target()["placement"] == "stashed")

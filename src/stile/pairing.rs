@@ -232,7 +232,7 @@ fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<ChromeSizes> {
     let single_title = if !anchored && sizes.len() == 1 && has_stashed {
         let id = stashed.first()?;
         let title = rows.iter().find(|row| row.id == *id)?.title.as_ref()?;
-        if title.len() > 528 || title.trim().is_empty() || title.chars().any(char::is_control) {
+        if title.len() > 544 || title.trim().is_empty() || title.chars().any(char::is_control) {
             return None;
         }
         Some(title.clone())

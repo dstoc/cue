@@ -691,3 +691,73 @@ fn restores_only_an_observed_stashed_chrome_window_and_rechecks_its_inventory() 
         },
     );
 }
+
+#[test]
+fn singleton_restore_rechecks_exact_stashed_identity_without_dimensions_or_focus() {
+    let mut target = named("B", "chromium", false);
+    target.as_object_mut().unwrap().extend(
+        json!({
+            "workspace":null,"placement":"stashed","visible":false
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    let before = vec![target.clone()];
+    let mut after = target.clone();
+    after["focused"] = json!(true);
+    after["observed_dimensions"] = json!({"width":700,"height":500});
+    let mut replacement = after.clone();
+    replacement["id"] = json!("new");
+    let added = named("decoy", "google-chrome", false);
+    let mut moved = after.clone();
+    moved["workspace"] = json!(2);
+    moved["placement"] = json!("floating");
+    let mut unrelated = after.clone();
+    unrelated["app_id"] = json!("editor");
+    let mut child = named("modal", "editor", false);
+    child["parent"] = json!("B");
+    for (rows, allow) in [
+        (vec![after.clone()], true),
+        (vec![], false),
+        (vec![replacement], false),
+        (vec![after.clone(), added], false),
+        (vec![after.clone(), child], false),
+        (vec![moved], false),
+        (vec![unrelated], false),
+    ] {
+        let caps = |id| {
+            (
+                get("capabilities"),
+                reply(id, 5, json!({"targeted_float_restore":true})),
+            )
+        };
+        let state_without_focus = reply(
+            4,
+            5,
+            json!({
+                "instance":"stile-7","revision":5,"locked":false,"exclusive_layer_focus":false,"focused_window":null
+            }),
+        );
+        let mut steps = vec![
+            (get("windows"), reply(1, 3, json!(before))),
+            caps(2),
+            caps(3),
+            (get("state"), state_without_focus),
+            (get("windows"), reply(5, 5, json!(rows))),
+        ];
+        if allow {
+            steps.push((
+                json!({"op":"restore_float","window":"B","instance":"stile-7"}),
+                reply(6, 5, json!({"changed":true})),
+            ));
+        }
+        wire(steps, |desktop| {
+            let Some(ChromeInventory::Single(window)) = desktop.chrome_inventory(None, deadline())
+            else {
+                panic!("sole stashed Chrome window should be eligible");
+            };
+            assert_eq!(desktop.restore_single(&window, deadline()).is_some(), allow);
+        });
+    }
+}

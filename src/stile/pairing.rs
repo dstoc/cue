@@ -14,23 +14,16 @@ use std::{
 
 pub type WindowSizes = BTreeMap<String, (u16, u16)>;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct ChromeSizes {
     pub sizes: WindowSizes,
     apps: BTreeMap<String, String>,
     stashed: BTreeSet<String>,
     // Compare workspace and placement for the whole inventory before an automatic restore.
     layout: BTreeMap<String, (Option<NonZeroU32>, String)>,
-    single_title: Option<String>,
 }
 
 impl ChromeSizes {
-    pub fn single_stashed(&self) -> Option<(&str, (u16, u16), &str, &str)> {
-        let title = self.single_title.as_deref()?;
-        let (id, &size) = self.sizes.first_key_value()?;
-        Some((id, size, self.apps.get(id)?, title))
-    }
-
     pub fn has_stashed(&self) -> bool {
         !self.stashed.is_empty()
     }
@@ -38,6 +31,18 @@ impl ChromeSizes {
     pub fn is_stashed(&self, id: &str) -> bool {
         self.stashed.contains(id)
     }
+}
+
+pub enum ChromeInventory {
+    Single(StashedWindow),
+    Sized(ChromeSizes),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct StashedWindow {
+    instance: String,
+    id: String,
+    app: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -97,7 +102,6 @@ struct Focused {
 struct Window {
     id: String,
     app_id: Option<String>,
-    title: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     parent: Option<String>,
     workspace: Option<NonZeroU32>,
@@ -125,13 +129,16 @@ impl Window {
         matches!(self.placement.as_str(), Some("tiled" | "floating"))
     }
 
-    fn is_stashed(&self) -> bool {
+    fn stashed_toplevel(&self) -> bool {
         self.placement.as_str() == Some("stashed")
             && self.workspace.is_none()
             && self.parent.is_none()
-            && !self.focused
             && !self.visible
             && valid_id(&self.id)
+    }
+
+    fn is_stashed(&self) -> bool {
+        !self.focused && self.stashed_toplevel()
     }
 
     fn ordinary_app(&self) -> Option<&str> {
@@ -229,23 +236,7 @@ fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<ChromeSizes> {
                 .as_ref()
                 .is_some_and(|id| id == &origin.id || sizes.contains_key(id))
     });
-    let single_title = if !anchored && sizes.len() == 1 && has_stashed {
-        let id = stashed.first()?;
-        let title = rows.iter().find(|row| row.id == *id)?.title.as_ref()?;
-        if title.len() > 544 || title.trim().is_empty() || title.chars().any(char::is_control) {
-            return None;
-        }
-        Some(title.clone())
-    } else {
-        None
-    };
-    let required = if anchored && !has_stashed {
-        3
-    } else if single_title.is_some() {
-        1
-    } else {
-        2
-    };
+    let required = if anchored && !has_stashed { 3 } else { 2 };
     // An unidentified row could be another Chrome window that the browser inventory missed.
     if has_stashed
         && rows
@@ -262,7 +253,32 @@ fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<ChromeSizes> {
         apps,
         stashed,
         layout,
-        single_title,
+    })
+}
+
+fn single_stashed(rows: &[Window], instance: &str) -> Option<StashedWindow> {
+    let mut ids = HashSet::new();
+    let mut chrome = None;
+    for row in rows {
+        let app = row.app_id.as_deref().filter(|id| valid_id(id))?;
+        if !ids.insert(&row.id) {
+            return None;
+        }
+        if is_chrome_app(app) && (chrome.replace(row).is_some() || !row.stashed_toplevel()) {
+            return None;
+        }
+    }
+    let window = chrome?;
+    if rows
+        .iter()
+        .any(|row| row.parent.as_deref() == Some(&window.id))
+    {
+        return None;
+    }
+    Some(StashedWindow {
+        instance: instance.into(),
+        id: window.id.clone(),
+        app: window.app_id.clone()?,
     })
 }
 
@@ -386,16 +402,32 @@ impl Desktop {
     fn windows_at_origin(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Vec<Window>> {
         let windows =
             self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
-        if windows.instance != origin.instance
-            || windows.revision < origin.revision
-            || !windows
+        Self::matches_origin(&windows, origin).then_some(windows.result)
+    }
+
+    fn matches_origin(windows: &Reply<Vec<Window>>, origin: &Ordinary) -> bool {
+        windows.instance == origin.instance
+            && windows.revision >= origin.revision
+            && windows
                 .result
                 .iter()
                 .all(|w| w.focused == (w.id == origin.id))
-        {
-            return None;
+    }
+
+    pub fn chrome_inventory(
+        &mut self,
+        origin: Option<&Ordinary>,
+        deadline: Instant,
+    ) -> Option<ChromeInventory> {
+        let windows =
+            self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
+        if let Some(window) = single_stashed(&windows.result, &windows.instance) {
+            self.restore_capability(&windows.instance, windows.revision, deadline)?;
+            return Some(ChromeInventory::Single(window));
         }
-        Some(windows.result)
+        let origin = origin.filter(|origin| Self::matches_origin(&windows, origin))?;
+        self.sizes_with_capability(&windows.result, origin, deadline)
+            .map(ChromeInventory::Sized)
     }
 
     pub fn other_chrome(&mut self, origin: &Ordinary, deadline: Instant) -> Option<Ordinary> {
@@ -408,45 +440,52 @@ impl Desktop {
     }
 
     pub fn chrome_sizes(&mut self, origin: &Ordinary, deadline: Instant) -> Option<ChromeSizes> {
-        let sizes = observed_sizes(&self.windows_at_origin(origin, deadline)?, origin)?;
+        let rows = self.windows_at_origin(origin, deadline)?;
+        self.sizes_with_capability(&rows, origin, deadline)
+    }
+
+    fn sizes_with_capability(
+        &mut self,
+        rows: &[Window],
+        origin: &Ordinary,
+        deadline: Instant,
+    ) -> Option<ChromeSizes> {
+        let sizes = observed_sizes(rows, origin)?;
         if sizes.has_stashed() {
-            self.restore_capability(origin, deadline)?;
+            self.restore_capability(&origin.instance, origin.revision, deadline)?;
         }
         Some(sizes)
     }
 
-    fn restore_capability(&mut self, origin: &Ordinary, deadline: Instant) -> Option<()> {
+    fn restore_capability(
+        &mut self,
+        instance: &str,
+        revision: u64,
+        deadline: Instant,
+    ) -> Option<()> {
         let caps = self
             .request::<super::Capabilities>(json!({"op":"get","what":"capabilities"}), deadline)?;
-        (caps.instance == origin.instance
-            && caps.revision >= origin.revision
+        (caps.instance == instance
+            && caps.revision >= revision
             && caps.result.targeted_float_restore)
             .then_some(())
     }
 
-    /// Wait briefly for Chrome's title change on the original local Stile toplevel.
-    /// A different title or any other inventory change ends the check.
-    pub fn restore_after_title_change(
-        &mut self,
-        origin: &Ordinary,
-        observed: &ChromeSizes,
-        title: String,
-        deadline: Instant,
-    ) -> Option<()> {
-        let (id, _, _, _) = observed.single_stashed()?;
-        let mut expected = observed.clone();
-        expected.single_title = Some(title);
-        loop {
-            let current = observed_sizes(&self.windows_at_origin(origin, deadline)?, origin)?;
-            if current == expected {
-                return self.restore_if_sizes_match(origin, id, &expected, deadline);
-            }
-            if &current != observed {
-                return None;
-            }
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            std::thread::sleep(remaining.min(std::time::Duration::from_millis(8)));
+    pub fn restore_single(&mut self, observed: &StashedWindow, deadline: Instant) -> Option<()> {
+        self.restore_capability(&observed.instance, 0, deadline)?;
+        let state = self.state(deadline)?;
+        if state.instance != observed.instance {
+            return None;
         }
+        let windows =
+            self.request::<Vec<Window>>(json!({"op":"get","what":"windows"}), deadline)?;
+        if windows.instance != state.instance
+            || windows.revision != state.revision
+            || single_stashed(&windows.result, &windows.instance).as_ref() != Some(observed)
+        {
+            return None;
+        }
+        self.restore_target(&state, &observed.id, deadline)
     }
 
     pub fn restore_if_sizes_match(
@@ -459,7 +498,7 @@ impl Desktop {
         if !observed.is_stashed(id) {
             return None;
         }
-        self.restore_capability(origin, deadline)?;
+        self.restore_capability(&origin.instance, origin.revision, deadline)?;
         let state = self.state(deadline)?;
         if state.instance != origin.instance
             || state.revision < origin.revision
@@ -479,8 +518,12 @@ impl Desktop {
         {
             return None;
         }
+        self.restore_target(&state, id, deadline)
+    }
+
+    fn restore_target(&mut self, state: &Reply<State>, id: &str, deadline: Instant) -> Option<()> {
         let reply = self.request::<super::FocusResult>(
-            json!({"op":"restore_float","window":id,"instance":origin.instance}),
+            json!({"op":"restore_float","window":id,"instance":state.instance}),
             deadline,
         )?;
         (reply.instance == state.instance

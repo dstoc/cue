@@ -67,12 +67,14 @@ struct Tab {
     profile_id: String,
     #[serde(deserialize_with = "Option::deserialize")]
     profile_label: Option<String>,
-    window_id: NonZeroU32,
+    #[serde(rename = "window_id")]
+    _window: NonZeroU32,
     #[serde(rename = "tab_id")]
     _tab: NonZeroU32,
     title: String,
     url: String,
-    active: bool,
+    #[serde(rename = "active")]
+    _active: bool,
     #[serde(deserialize_with = "Option::deserialize")]
     last_accessed_ms: Option<u64>,
 }
@@ -129,44 +131,6 @@ pub(super) fn result<T: DeserializeOwned>(status: Option<i32>, bytes: &[u8]) -> 
         }
         _ => Err(Error::InvalidResponse),
     }
-}
-
-/// A profile-scoped read must identify one active tab and the exact inactive destination.
-pub fn tab_title_transition(
-    status: Option<i32>,
-    bytes: &[u8],
-    profile: &str,
-    window: i32,
-    tab_ref: &str,
-) -> Option<(String, String)> {
-    let snapshot: Snapshot = result(status, bytes).ok()?;
-    if !snapshot.warnings.is_empty() {
-        return None;
-    }
-    let mut active = None;
-    let mut destination = None;
-    let mut seen = HashSet::new();
-    for tab in snapshot.tabs {
-        if tab.profile_id != profile
-            || tab.window_id.get() != u32::try_from(window).ok()?
-            || !windows::valid_identity(&tab.tab_ref)
-            || !seen.insert(tab.tab_ref.clone())
-        {
-            return None;
-        }
-        if tab.active && active.replace(tab.title.clone()).is_some() {
-            return None;
-        }
-        if tab.tab_ref == tab_ref && !tab.active {
-            destination = Some(tab.title);
-        }
-    }
-    let (before, after) = (active?, destination?);
-    (before != after
-        && [&before, &after]
-            .into_iter()
-            .all(|s| s.len() <= 512 && windows::valid_identity(s)))
-    .then_some((before, after))
 }
 
 pub fn tabs(status: Option<i32>, bytes: &[u8]) -> Result<Tabs, Error> {

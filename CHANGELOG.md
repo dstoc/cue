@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/dstoc/cue/compare/v0.1.3...v0.1.4) (2026-12-02)
+
+
+### Features
+
+* restore a stashed Chrome window from its tab ([#22](https://github.com/dstoc/cue/issues/22)) ([4bc2eba](https://github.com/dstoc/cue/commit/4bc2ebaf380b65945c6660c3a01aa7e4a38e2d69))
+
 ## [0.1.3](https://github.com/dstoc/cue/compare/v0.1.2...v0.1.3) (2026-12-02)
 
 

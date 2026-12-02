@@ -94,7 +94,7 @@ jobs:
             echo "b4710584e4804272e008397e5b691d2ef0c678de336db5d1832a0da0c3d1d356  /tmp/stile-v0.1.2.tar.gz" | sha256sum -c
             tar xzf /tmp/stile-v0.1.2.tar.gz -C /usr/local/bin stile
           '
-          for scenario in dimensions nonchrome nonchrome-off stash-distinct stash-equal stash-changed stash-off; do
+          for scenario in dimensions nonchrome nonchrome-off stash-distinct stash-equal stash-changed stash-off stash-single stash-single-changed stash-single-decoy; do
             echo "::group::Size-based keyboard delivery ($scenario)"
             python3 tests/chrome_handoff.py "$CUE_FIXTURE/cue" producer/target/debug/chromectl "$BROWSER" \
               --shared "$CUE_FIXTURE" --desktop-container cue-desktop --specimens producer/fixtures/v1 \

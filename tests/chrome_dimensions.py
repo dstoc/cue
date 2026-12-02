@@ -42,6 +42,9 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
     pairs = {}
     existing = set()
     plans = [("target", ["Apricot", "Juniper"], target_output), ("decoy", ["Elm"], source_output)]
+    single = stash_case and stash_case.startswith("stash-single")
+    if single:
+        plans = plans[:1]
     if editor_start is None:
         plans.insert(0, ("source", ["Cobalt"], source_output))
     for label, names, output in plans:
@@ -195,6 +198,48 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
         def collide():
             set_sizes({"decoy": distinct["target"]})
             dimensions_equal("GTK collision during Cue", True)
+
+        if single:
+            target_id = pairs["target"][0]
+            set_sizes({"target": distinct["target"]})
+            measure("single Chrome float before stashing")
+            def activate_page(name):
+                ref = tabs()[name]["tab_ref"]
+                assert json.loads(run(binary, "focus", ref, "--json", desktop=False))["tab_activated"]
+            def target():
+                return next(w for w in stile("get", "windows") if w["id"] == target_id)
+            activate_page("Apricot")
+            expected_titles = {"Apricot - Google Chrome", "Apricot - Google Chrome for Testing", "Apricot - Chromium"}
+            try:
+                wait("confirmed native initial Chrome title", lambda: target()["title"] in expected_titles)
+            finally:
+                row = target()
+                print(f"Single Chrome fixture native title: {row['title']!r} ({row['app_id']}).", flush=True)
+            stile("workspace", str(target_output["visible_workspace"]))
+            stile("floats", "stash")
+            wait("target stashed", lambda: target()["placement"] == "stashed")
+            if stash_case == "stash-single-decoy":
+                # A similar local but unconnected browser must make the inventory incomplete.
+                browser("unconnected", ["Juniper"], source_output, connected=False)
+            stile("--no-warp", "focus", "--window", editor)
+            wait("GTK focus and one unfocused Chrome window", no_chrome_focus)
+            editor_token(tabs())
+            before, enriched = select(
+                editor, no_chrome_focus,
+                during=(lambda: activate_page("Juniper")) if stash_case == "stash-single-changed" else None,
+            )
+            if stash_case == "stash-single":
+                caps = json.loads(run("stile", "get", "capabilities"))
+                assert enriched
+                assert mutations == [({"op": "restore_float", "window": target_id,
+                                       "instance": caps["instance"]}, False, True)]
+                assert target()["placement"] == "floating" and target()["visible"]
+                assert send_and_observe(run, tabs, "k" + secrets.token_hex(4), before) == "Juniper"
+            else:
+                assert not mutations and target()["placement"] == "stashed"
+                editor_token(before)
+            print(f"{stash_case}: exact tab activation, targeted restores={len(mutations)}.", flush=True)
+            return
 
         target_id, decoy_id = (pairs[name][0] for name in ("target", "decoy"))
         if stash_case:

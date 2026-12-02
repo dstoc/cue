@@ -14,16 +14,23 @@ use std::{
 
 pub type WindowSizes = BTreeMap<String, (u16, u16)>;
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChromeSizes {
     pub sizes: WindowSizes,
     apps: BTreeMap<String, String>,
     stashed: BTreeSet<String>,
     // Compare workspace and placement for the whole inventory before an automatic restore.
     layout: BTreeMap<String, (Option<NonZeroU32>, String)>,
+    single_title: Option<String>,
 }
 
 impl ChromeSizes {
+    pub fn single_stashed(&self) -> Option<(&str, (u16, u16), &str, &str)> {
+        let title = self.single_title.as_deref()?;
+        let (id, &size) = self.sizes.first_key_value()?;
+        Some((id, size, self.apps.get(id)?, title))
+    }
+
     pub fn has_stashed(&self) -> bool {
         !self.stashed.is_empty()
     }
@@ -90,6 +97,7 @@ struct Focused {
 struct Window {
     id: String,
     app_id: Option<String>,
+    title: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     parent: Option<String>,
     workspace: Option<NonZeroU32>,
@@ -221,7 +229,23 @@ fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<ChromeSizes> {
                 .as_ref()
                 .is_some_and(|id| id == &origin.id || sizes.contains_key(id))
     });
-    let required = if anchored && !has_stashed { 3 } else { 2 };
+    let single_title = if !anchored && sizes.len() == 1 && has_stashed {
+        let id = stashed.first()?;
+        let title = rows.iter().find(|row| row.id == *id)?.title.as_ref()?;
+        if title.len() > 544 || title.trim().is_empty() || title.chars().any(char::is_control) {
+            return None;
+        }
+        Some(title.clone())
+    } else {
+        None
+    };
+    let required = if anchored && !has_stashed {
+        3
+    } else if single_title.is_some() {
+        1
+    } else {
+        2
+    };
     // An unidentified row could be another Chrome window that the browser inventory missed.
     if has_stashed
         && rows
@@ -238,6 +262,7 @@ fn observed_sizes(rows: &[Window], origin: &Ordinary) -> Option<ChromeSizes> {
         apps,
         stashed,
         layout,
+        single_title,
     })
 }
 
@@ -397,6 +422,31 @@ impl Desktop {
             && caps.revision >= origin.revision
             && caps.result.targeted_float_restore)
             .then_some(())
+    }
+
+    /// Wait briefly for Chrome's title change on the original local Stile toplevel.
+    /// A different title or any other inventory change ends the check.
+    pub fn restore_after_title_change(
+        &mut self,
+        origin: &Ordinary,
+        observed: &ChromeSizes,
+        title: String,
+        deadline: Instant,
+    ) -> Option<()> {
+        let (id, _, _, _) = observed.single_stashed()?;
+        let mut expected = observed.clone();
+        expected.single_title = Some(title);
+        loop {
+            let current = observed_sizes(&self.windows_at_origin(origin, deadline)?, origin)?;
+            if current == expected {
+                return self.restore_if_sizes_match(origin, id, &expected, deadline);
+            }
+            if &current != observed {
+                return None;
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(8)));
+        }
     }
 
     pub fn restore_if_sizes_match(

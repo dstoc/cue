@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/dstoc/cue/compare/v0.1.2...v0.1.3) (2026-12-02)
+
+
+### Features
+
+* pair visible Chrome windows by size ([#20](https://github.com/dstoc/cue/issues/20)) ([c1d3fcc](https://github.com/dstoc/cue/commit/c1d3fcc1e0eb0c412625263c40ee23694ab55bcd))
+
 ## [0.1.2](https://github.com/dstoc/cue/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 

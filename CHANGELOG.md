@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6](https://github.com/dstoc/cue/compare/v0.1.5...v0.1.6) (2026-12-02)
+
+
+### Features
+
+* confirm clipboard removal from the actions menu ([#25](https://github.com/dstoc/cue/issues/25)) ([db32623](https://github.com/dstoc/cue/commit/db326238037f13c1b98c96be8ae4c1611419d884))
+* refine item details and preview clipboard text ([#24](https://github.com/dstoc/cue/issues/24)) ([f5ad526](https://github.com/dstoc/cue/commit/f5ad52609d02fbdb8bae4bd29effed18aef30583))
+
 ## [0.1.5](https://github.com/dstoc/cue/compare/v0.1.4...v0.1.5) (2026-12-02)
 
 

@@ -325,6 +325,18 @@ pub fn details_body_at(width: u32, height: u32, x: f64, y: f64) -> bool {
     x >= results_width(width) && (137.0..f64::from(height) - 46.0).contains(&y)
 }
 
+pub fn details_actions_at(palette: &Palette, width: u32, height: u32, x: f64, y: f64) -> bool {
+    let w = f64::from(width);
+    let footer_top = f64::from(height) - 46.0;
+    results_width(width) < w
+        && footer_top >= 110.0
+        && (w - 53.0..w - 24.0).contains(&x)
+        && (footer_top + 4.0..footer_top + 31.0).contains(&y)
+        && palette
+            .selected_item()
+            .is_some_and(|item| !item.alternatives.is_empty())
+}
+
 fn enter_label(item: &Item) -> &str {
     match &item.primary {
         Action::Dismiss => "Close",
@@ -513,7 +525,11 @@ pub fn draw_with_preview(
             if footer_top >= 110.0 {
                 let more = !item.alternatives.is_empty();
                 let right = w - if more { 53.0 } else { 24.0 };
-                let action = enter_label(item);
+                let action = if palette.confirming_removal() {
+                    "Confirm removal"
+                } else {
+                    enter_label(item)
+                };
                 color(ctx, CARET);
                 let action_text = cairo_text(action);
                 let button = (ctx.text_extents(&action_text)?.x_advance() + 20.0).min(right - x);

@@ -168,3 +168,52 @@ fn format_details_use_only_list_metadata_and_do_not_replace_existing_labels() {
         "detail-only metadata does not change ranking"
     );
 }
+
+#[test]
+fn removal_is_confirmed_and_bound_to_the_selected_duplicate() {
+    let mut palette = Palette::empty();
+    palette.set_capacity(8);
+    let ticket = palette.start_snapshot("clipboard");
+    palette.finish_snapshot(ticket, Ok(richclip::list(Some(0), CLIPS).unwrap()));
+    palette.insert("Synthetic note");
+    palette.move_selection(1);
+    let id = palette.selected_item().unwrap().id.clone();
+    assert!(cue::render::details_actions_at(
+        &palette, 840, 464, 802.0, 436.0
+    ));
+    assert!(!cue::render::details_actions_at(
+        &palette, 840, 464, 630.0, 436.0
+    ));
+    assert_eq!(palette.activate(true), Effect::Stay);
+    assert_eq!(palette.scope_label(), Some("Actions"));
+    assert!(!cue::render::details_actions_at(
+        &palette, 840, 464, 802.0, 436.0
+    ));
+    palette.insert("remove");
+    assert_eq!(palette.selected_title(), Some("Remove from history"));
+    assert_eq!(palette.activate(false), Effect::Stay);
+    assert!(palette.confirming_removal());
+    palette.back();
+    assert!(!palette.confirming_removal());
+    palette.back();
+    assert_eq!(palette.query(), "Synthetic note");
+    assert_eq!(palette.selected_item().unwrap().id, id);
+    palette.activate(true);
+    assert_eq!(palette.activate(false), Effect::Stay);
+    assert_eq!(
+        palette.activate(false),
+        Effect::Run {
+            provider: "clipboard",
+            id: id.clone(),
+            action: "delete".into(),
+        }
+    );
+    assert_eq!(
+        richclip::delete_args(&id),
+        Ok(["delete", "32a627e4-44ed-4315-8d45-ccc94eec2b19"])
+    );
+    palette.finish_removal("clipboard", &id);
+    assert_eq!(palette.query(), "Synthetic note");
+    assert_ne!(palette.selected_item().unwrap().id, id);
+    assert_eq!(palette.visible_rows().count(), 1);
+}

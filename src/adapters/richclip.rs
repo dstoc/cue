@@ -89,6 +89,8 @@ pub fn list(status: Option<i32>, bytes: &[u8]) -> Result<Vec<Item>, Error> {
         );
         item.preview_details = formats;
         item.clipboard_text = clipboard_text;
+        item.alternatives
+            .push(("Remove from history".into(), Action::Run("delete".into())));
         items.push(item);
     }
     items.push(Item::new("scope", SCOPE, "", Action::Scope(SCOPE.into())));
@@ -143,5 +145,17 @@ pub fn restore_error(error: Error) -> &'static str {
             "Richclip did not answer in time. The clipboard may already have been restored."
         }
         _ => "Richclip could not restore the clipboard item.",
+    }
+}
+
+pub fn delete_args(id: &str) -> Result<[&str; 2], Error> {
+    Ok(["delete", item_id(id).ok_or(Error::StaleTarget)?])
+}
+
+pub fn delete_error(error: Error) -> &'static str {
+    match error {
+        Error::StaleTarget => "Clipboard item is gone. Reopen Cue to refresh history.",
+        Error::TimedOut => "Removal timed out. Reopen Cue to check history before retrying.",
+        _ => "Could not remove this item. Check Richclip and try again.",
     }
 }

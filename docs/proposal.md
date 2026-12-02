@@ -168,6 +168,8 @@ For a selected text entry with room for a preview, run `richclip decode ID MIME`
 
 Pressing Enter on an item runs `richclip restore <id>`. Close the palette after a successful restore. The item becomes the current clipboard; the user pastes it normally. Do not synthesize a paste, duplicate the history, or write clipboard contents to palette logs or disk. If richclip is missing, the restore daemon is unavailable, or the item no longer exists, report an error in the palette without affecting other providers.
 
+Ctrl+Enter and the muted ellipsis open a searchable action menu for a clipboard entry. Choose **Remove from history** and confirm before Cue runs `richclip delete ID`. On success, return to the prior query and remove that row from its snapshot. On failure, show how to check or refresh history. Removing a row does not run a clipboard restore.
+
 ## Search and ranking
 
 The top-level search combines matches from all enabled providers in one ranked list. Users do not need to pick a provider first. Provider bundles remain available for narrower browsing, such as viewing only Chrome tabs. Start provider requests asynchronously and merge results as they arrive. For providers that return a snapshot, such as open Chrome tabs, fetch once when the palette opens and filter the snapshot locally as the query changes.

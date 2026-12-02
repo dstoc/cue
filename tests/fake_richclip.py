@@ -48,7 +48,7 @@ if listing == "thumbnails":
 
 if args == ["list", "--json", "--limit", "50"]:
     mode = listing
-elif len(args) == 2 and args[0] == "restore":
+elif len(args) == 2 and args[0] in ("restore", "delete"):
     mode = restore
 else:
     sys.exit(1)

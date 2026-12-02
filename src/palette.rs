@@ -165,6 +165,7 @@ struct Frame {
     // Navigation or activation pins the chosen row while it still matches.
     keep_identity: bool,
     first: usize,
+    confirm_delete: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -319,12 +320,30 @@ impl Palette {
         }
     }
 
+    pub fn confirming_removal(&self) -> bool {
+        self.frame.confirm_delete
+    }
+
+    pub fn finish_removal(&mut self, provider: &'static str, id: &str) {
+        debug_assert!(matches!(&self.frame.scope, Scope::Actions(target)
+            if target.provider == provider && target.id == id));
+        self.back();
+        let selected = self.pinned_key();
+        self.sources
+            .get_mut(provider)
+            .unwrap()
+            .items
+            .retain(|item| item.id != id);
+        self.refresh(selected);
+    }
+
     pub fn activate(&mut self, alternatives: bool) -> Effect {
         self.action_error = None;
         let Some(key) = self.selected_key() else {
             return Effect::Stay;
         };
         if alternatives {
+            self.frame.confirm_delete = false;
             if !self.selected_item().unwrap().alternatives.is_empty() {
                 self.enter(Scope::Actions(key));
             }
@@ -336,7 +355,20 @@ impl Palette {
             Scope::Actions(target) => target.clone(),
             _ => key,
         };
-        match &item.primary {
+        let group = matches!(item.primary, Action::EnterGroup)
+            .then(|| (item.title.clone(), item.id.clone()));
+        let action = item.primary.clone();
+        if matches!(&action, Action::Run(action) if action == "delete")
+            && matches!(self.frame.scope, Scope::Actions(_))
+            && !std::mem::take(&mut self.frame.confirm_delete)
+        {
+            self.frame.confirm_delete = true;
+            self.report_action_error(
+                "Remove this item from clipboard history? Enter confirms. Esc cancels.",
+            );
+            return Effect::Stay;
+        }
+        match action {
             Action::Dismiss => Effect::Dismiss,
             Action::Scope(name) => {
                 let load = self.frame.scope == Scope::Global
@@ -344,7 +376,7 @@ impl Palette {
                 self.enter(Scope::Provider {
                     source: target.provider,
                     name: name.clone(),
-                    group: (!load).then(|| name.clone()),
+                    group: (!load).then_some(name),
                 });
                 if load {
                     Effect::LoadScope(self.start_snapshot(target.provider))
@@ -353,23 +385,27 @@ impl Palette {
                 }
             }
             Action::EnterGroup => {
+                let (name, id) = group.unwrap();
                 self.enter(Scope::Provider {
                     source: target.provider,
-                    name: item.title.clone(),
-                    group: Some(item.id.clone()),
+                    name,
+                    group: Some(id),
                 });
                 Effect::Stay
             }
             Action::Run(action) => Effect::Run {
                 provider: target.provider,
                 id: target.id,
-                action: action.clone(),
+                action,
             },
         }
     }
 
     pub fn back(&mut self) -> Effect {
         self.action_error = None;
+        if std::mem::take(&mut self.frame.confirm_delete) {
+            return Effect::Stay;
+        }
         if let Some((frame, selected)) = self.history.pop() {
             let mut effect = Effect::Stay;
             if frame.scope == Scope::Global
@@ -503,6 +539,7 @@ impl Palette {
     }
 
     fn filter(&mut self) {
+        self.frame.confirm_delete = false;
         self.action_error = None;
         self.refresh(self.pinned_key());
     }
@@ -528,6 +565,7 @@ impl Palette {
         }
         if self.frame.selected != index {
             self.frame.selected = index;
+            self.frame.confirm_delete = false;
             self.action_error = None;
         }
     }

@@ -826,6 +826,40 @@ def test(cue, runtime):
         assert seen(offset) == [list_args]
         assert json.loads(calls.read_bytes()[chrome_offset:])["args"][0] == "focus"
 
+        proc, offset = launch("ok stale")
+        search("Clipboard History")
+        run("wtype", "-k", "Return", label, "-k", "Down")
+        second_selected = lambda: ink((12, 139, 5, 3), "#455740")
+        eventually("second clipboard item is selected", second_selected)
+        def menu():
+            run("wtype", "-M", "ctrl", "-k", "Return", "-m", "ctrl")
+            first = eventually("clipboard actions menu", first_selected)
+            run("wtype", "Remove")
+            return first
+        before = frame(output)
+        menu()
+        run("wtype", "-k", "Return")
+        eventually("remove confirmation", warning)
+        assert seen(offset) == [list_args]
+        run("wtype", "-k", "Escape")
+        eventually("confirmation canceled", lambda: not warning())
+        run("wtype", "-k", "Escape")
+        eventually("exact previous query and selection", lambda: not different(before, frame(output)))
+        menu()
+        run("wtype", "-k", "Return", "-k", "Return")
+        delete = ["delete", entries[1]["id"]]
+        eventually("exact failed deletion", lambda: seen(offset) == [list_args, delete] and warning())
+        assert proc.poll() is None
+        clip_replies.write_text("ok ok")
+        run("wtype", "-k", "Return", "-k", "Return")
+        eventually("returned to results with first duplicate still available",
+                   lambda: seen(offset) == [list_args, delete, delete] and first_selected() and not second_selected())
+        run("wtype", "-k", "Return")
+        done(proc)
+        assert seen(offset) == [list_args, delete, delete, restore]
+        print("Richclip actions: searchable menu, canceled confirmation, exact failing and successful delete, "
+              "restored result query, and unchanged default restore.", flush=True)
+
         captured = os.environ.get("CUE_SCREENSHOT_DIR")
         for mode in ("text-preview", "text-oversized"):
             proc, offset = launch(mode + " ok")

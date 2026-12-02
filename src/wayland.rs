@@ -1,5 +1,6 @@
 mod input;
 mod scale;
+mod session;
 
 use std::{collections::HashMap, error::Error, time::Instant};
 
@@ -45,6 +46,10 @@ const PANEL_HEIGHT: u32 = 464;
 pub fn run() -> Result<(Effect, Option<Candidate>)> {
     let opened = Instant::now();
     let conn = Connection::connect_to_env().map_err(|e| format!("connect to Wayland: {e}"))?;
+    let _claim = match session::claim(&conn).map_err(|e| format!("claim Wayland session: {e}"))? {
+        session::Claim::AlreadyOpen => return Ok((Effect::Dismiss, None)),
+        claim => claim,
+    };
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
     let mut events = EventLoop::try_new()?;

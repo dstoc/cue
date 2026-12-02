@@ -517,6 +517,7 @@ fn current_and_synced_tabs_render_distinct_metadata_and_action_labels() {
         ),
     ] {
         assert_eq!(row.detail_source, Some(source));
+        assert_eq!(row.icon, Icon::Tab);
         assert!(!row.subtitle.is_empty() && !row.metadata.is_empty());
         let mut palette = Palette::empty();
         let ticket = palette.start_snapshot("browser");

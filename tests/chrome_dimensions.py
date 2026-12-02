@@ -44,7 +44,8 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
     plans = [("target", ["Apricot", "Juniper"], target_output), ("decoy", ["Elm"], source_output)]
     single = stash_case and stash_case.startswith("stash-single")
     if single:
-        plans = plans[:1]
+        names = ["Juniper"] if stash_case == "stash-single-one-tab" else ["Apricot", "Juniper"]
+        plans = [("target", names, target_output)]
     if editor_start is None:
         plans.insert(0, ("source", ["Cobalt"], source_output))
     for label, names, output in plans:
@@ -64,9 +65,9 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
     def size(row):
         return (row.get("width"), row.get("height"))
 
-    def select(origin_id, ordinary_view, *, during=None, drop_size_read=False):
+    def select(origin_id, ordinary_view, *, during=None, drop_size_read=False, already_active=False):
         target = tabs()["Juniper"]
-        assert not target["active"]
+        assert target["active"] == already_active
         refs = evidence / "focus-refs"
         prior_requests = refs.read_text().splitlines() if refs.exists() else []
         for marker in (exit_file, evidence / "focus", evidence / "list"):
@@ -98,7 +99,9 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
         assert reply["tab_activated"] and reply["window_focus_requested"]
         assert refs.read_text().splitlines() == prior_requests + [json.dumps(target["tab_ref"])]
         before = tabs()
-        assert before["Juniper"]["active"] and not before["Apricot"]["active"]
+        assert before["Juniper"]["active"]
+        if "Apricot" in before:
+            assert not before["Apricot"]["active"]
         enriched = focus["args"] == ["focus", target["tab_ref"], "--window-receipt", "--json"]
         if enriched:
             assert reply["activated_window_ref"] == pairs["target"][1]
@@ -208,13 +211,8 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
                 assert json.loads(run(binary, "focus", ref, "--json", desktop=False))["tab_activated"]
             def target():
                 return next(w for w in stile("get", "windows") if w["id"] == target_id)
-            activate_page("Apricot")
-            expected_titles = {"Apricot - Google Chrome", "Apricot - Google Chrome for Testing", "Apricot - Chromium"}
-            try:
-                wait("confirmed native initial Chrome title", lambda: target()["title"] in expected_titles)
-            finally:
-                row = target()
-                print(f"Single Chrome fixture native title: {row['title']!r} ({row['app_id']}).", flush=True)
+            already_active = stash_case in ("stash-single-active", "stash-single-one-tab")
+            activate_page("Juniper" if already_active else "Apricot")
             stile("workspace", str(target_output["visible_workspace"]))
             stile("floats", "stash")
             wait("target stashed", lambda: target()["placement"] == "stashed")
@@ -225,10 +223,10 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
             wait("GTK focus and one unfocused Chrome window", no_chrome_focus)
             editor_token(tabs())
             before, enriched = select(
-                editor, no_chrome_focus,
+                editor, no_chrome_focus, already_active=already_active,
                 during=(lambda: activate_page("Juniper")) if stash_case == "stash-single-changed" else None,
             )
-            if stash_case == "stash-single":
+            if stash_case not in ("stash-single-decoy", "stash-single-off"):
                 caps = json.loads(run("stile", "get", "capabilities"))
                 assert enriched
                 assert mutations == [({"op": "restore_float", "window": target_id,
@@ -237,6 +235,8 @@ def exercise(binary, browser, run, stile, tabs, source_output, target_output, ev
                 assert send_and_observe(run, tabs, "k" + secrets.token_hex(4), before) == "Juniper"
             else:
                 assert not mutations and target()["placement"] == "stashed"
+                if disabled:
+                    assert not enriched and not (evidence / "observations").exists()
                 editor_token(before)
             print(f"{stash_case}: exact tab activation, targeted restores={len(mutations)}.", flush=True)
             return

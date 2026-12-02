@@ -313,7 +313,7 @@ def test(args, root):
         launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
                   "cue-fixture", str(cue), str(exit_file)]
         launch = ["env", f"STILE_SOCKET={socket}", *launch]
-        if args.case in ("known", "off", "nonchrome-off", "stash-off"):
+        if args.case in ("known", "off", "nonchrome-off", "stash-off", "stash-single-off"):
             launch.insert(1, "CUE_CHROME_PAIRING=0")
         config.write_text('version = 1\n[mouse]\nfocus_follows_mouse = false\n[bindings.press]\n'
                           'F8 = { command = { op = "spawn", argv = ' + json.dumps(launch)
@@ -329,7 +329,7 @@ def test(args, root):
         if args.case in ("dimensions", "nonchrome", "nonchrome-off") or args.case.startswith("stash-"):
             from chrome_dimensions import exercise
             exercise(binary, browser, run, stile, tabs, source_output, target_output, evidence, exit_file, mutations,
-                     editor_start=start if args.case != "dimensions" else None, disabled=args.case in ("nonchrome-off", "stash-off"),
+                     editor_start=start if args.case != "dimensions" else None, disabled=args.case in ("nonchrome-off", "stash-off", "stash-single-off"),
                      stash_case=args.case if args.case.startswith("stash-") else None)
             return
         # The first window has two pages. Select its initially inactive page.
@@ -605,7 +605,7 @@ if __name__ == "__main__":
     parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected",
                                           "dimensions", "nonchrome", "nonchrome-off", "stash-distinct", "stash-equal",
                                           "stash-changed", "stash-old", "stash-off", "stash-single", "stash-single-changed",
-                                          "stash-single-decoy"),
+                                          "stash-single-decoy", "stash-single-one-tab", "stash-single-active", "stash-single-off"),
                         default="cross")
     parser.add_argument("--recent-sessions", type=Path,
                         help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")

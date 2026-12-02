@@ -2,7 +2,7 @@
 use cue::{
     adapters::chrome,
     command::capture,
-    stile::pairing::{ChromeSizes, Desktop, Ordinary, WindowSizes},
+    stile::pairing::{ChromeInventory, ChromeSizes, Desktop, Ordinary, StashedWindow, WindowSizes},
 };
 use std::{
     ffi::OsStr,
@@ -16,12 +16,18 @@ const MAX_AGE: Duration = Duration::from_secs(15);
 
 pub struct Candidate {
     desktop: Desktop,
-    ordinary: Ordinary,
     browser: chrome::WindowObservation,
-    other: Option<Ordinary>,
-    desktop_sizes: Option<ChromeSizes>,
+    target: Match,
     expires: Instant,
-    expected_title: Option<String>,
+}
+
+enum Match {
+    Single(StashedWindow),
+    Ordinary {
+        origin: Ordinary,
+        other: Option<Ordinary>,
+        sizes: Option<ChromeSizes>,
+    },
 }
 
 fn windows(deadline: Instant) -> Option<Output> {
@@ -41,7 +47,7 @@ fn browser_windows(deadline: Instant) -> Option<chrome::WindowObservation> {
 }
 
 impl Candidate {
-    /// Both browser samples and both desktop samples precede Cue's exclusive layer.
+    /// Observe before Cue takes exclusive focus. Ordinary pairing brackets its browser reads.
     pub fn observe() -> Option<Self> {
         if std::env::var_os("CUE_CHROME_PAIRING").as_deref() == Some(OsStr::new("0")) {
             return None;
@@ -49,14 +55,25 @@ impl Candidate {
         let start = Instant::now();
         let deadline = start + OBSERVATION_BUDGET;
         let mut desktop = Desktop::connect()?;
-        let ordinary = desktop.ordinary(deadline)?;
-        // Starting in another application requires a complete Chrome inventory.
-        // Skip the browser calls if Stile has no eligible Chrome inventory.
-        let outside_sizes = if ordinary.is_chrome() {
+        let ordinary = desktop.ordinary(deadline);
+        let outside_sizes = if ordinary.as_ref().is_some_and(Ordinary::is_chrome) {
             None
         } else {
-            Some(desktop.chrome_sizes(&ordinary, deadline)?)
+            match desktop.chrome_inventory(ordinary.as_ref(), deadline)? {
+                ChromeInventory::Single(window) => {
+                    let browser = browser_windows(deadline)?;
+                    browser.single_window_ref()?;
+                    return Some(Self {
+                        desktop,
+                        browser,
+                        target: Match::Single(window),
+                        expires: start + MAX_AGE,
+                    });
+                }
+                ChromeInventory::Sized(sizes) => Some(sizes),
+            }
         };
+        let ordinary = ordinary?;
         let browser = browser_windows(deadline)?;
         if ordinary.is_chrome() != browser.focused_ref().is_some() {
             return None;
@@ -102,66 +119,18 @@ impl Candidate {
         };
         Some(Self {
             desktop,
-            ordinary,
             browser,
-            other,
-            desktop_sizes,
+            target: Match::Ordinary {
+                origin: ordinary,
+                other,
+                sizes: desktop_sizes,
+            },
             expires: start + MAX_AGE,
-            expected_title: None,
         })
     }
 
     pub fn is_fresh(&self) -> bool {
         Instant::now() < self.expires
-    }
-
-    /// This extra profile-scoped read is only needed for a single stashed window.
-    /// Take it after releasing the overlay and before activating the exact tab.
-    pub fn prepare_single_restore(&mut self, tab_ref: &str) {
-        self.expected_title = self.single_transition(tab_ref);
-    }
-
-    fn single_transition(&mut self, tab_ref: &str) -> Option<String> {
-        let desktop = self.desktop_sizes.as_ref()?;
-        let (_, observed, app, native_title) = desktop.single_stashed()?;
-        let (reference, profile, window) = self.browser.single_window()?;
-        let outer = *self.browser.window_dimensions()?.get(reference)?;
-        if !compatible_size(outer, observed) {
-            return None;
-        }
-        let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
-        let output = capture(
-            OsStr::new("chromectl"),
-            &["--profile", profile, "tabs", "--json"],
-            256 * 1024,
-            deadline.checked_duration_since(Instant::now())?,
-            &AtomicBool::new(false),
-        )
-        .ok()?;
-        let (before, after) = chrome::tab_title_transition(
-            output.status.code(),
-            &output.stdout,
-            profile,
-            window,
-            tab_ref,
-        )?;
-        let suffix = native_title.strip_prefix(&before)?;
-        let recognized_title = matches!(
-            (app, suffix),
-            (
-                "google-chrome" | "google-chrome-stable",
-                " - Google Chrome" | " - Google Chrome for Testing"
-            ) | (
-                "chromium" | "chromium-browser",
-                " - Chromium" | " - Google Chrome for Testing"
-            )
-        );
-        if !recognized_title
-            || self.desktop.chrome_sizes(&self.ordinary, deadline).as_ref() != Some(desktop)
-        {
-            return None;
-        }
-        Some(after + suffix)
     }
 
     /// The tab may have moved after listing. Only Chrome's activation receipt names its window.
@@ -170,16 +139,40 @@ impl Candidate {
             return;
         };
         let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
+        let (origin, other, sizes) = match &self.target {
+            Match::Single(window) => {
+                if self.browser.single_window_ref() == Some(reference)
+                    && windows(deadline)
+                        .is_some_and(|out| self.browser.still_live(out.status.code(), &out.stdout))
+                {
+                    self.desktop.restore_single(window, deadline);
+                }
+                return;
+            }
+            Match::Ordinary {
+                origin,
+                other,
+                sizes,
+            } => (origin, other, sizes),
+        };
         let (target, anchor) = if Some(reference) == self.browser.focused_ref() {
-            (&self.ordinary, None)
-        } else if let Some(target) = self
-            .other
+            (origin, None)
+        } else if let Some(target) = other
             .as_ref()
             .filter(|_| Some(reference) == self.browser.other_window_ref())
         {
-            (target, Some(&self.ordinary))
+            (target, Some(origin))
         } else {
-            self.handoff_by_size(reference, deadline);
+            if let Some(sizes) = sizes {
+                Self::handoff_by_size(
+                    &mut self.desktop,
+                    &self.browser,
+                    origin,
+                    sizes,
+                    reference,
+                    deadline,
+                );
+            }
             return;
         };
         if windows(deadline)
@@ -189,33 +182,18 @@ impl Candidate {
         }
     }
 
-    fn handoff_by_size(&mut self, reference: &str, deadline: Instant) {
-        let (Some(chrome), Some(stile)) = (self.browser.window_dimensions(), &self.desktop_sizes)
-        else {
+    fn handoff_by_size(
+        desktop: &mut Desktop,
+        browser: &chrome::WindowObservation,
+        origin: &Ordinary,
+        stile: &ChromeSizes,
+        reference: &str,
+        deadline: Instant,
+    ) {
+        let Some(chrome) = browser.window_dimensions() else {
             return;
         };
-        if stile.single_stashed().is_some() {
-            if let Some(title) = self.expected_title.take()
-                && self
-                    .browser
-                    .single_window()
-                    .is_some_and(|(ref_id, _, _)| ref_id == reference)
-                && windows(deadline).is_some_and(|out| {
-                    self.browser
-                        .live_dimensions(out.status.code(), &out.stdout)
-                        .as_ref()
-                        == Some(chrome)
-                })
-            {
-                self.desktop
-                    .restore_after_title_change(&self.ordinary, stile, title, deadline);
-            }
-            return;
-        }
-        let anchor = self
-            .browser
-            .focused_ref()
-            .map(|r| (r, self.ordinary.id.as_str()));
+        let anchor = browser.focused_ref().map(|r| (r, origin.id.as_str()));
         let strict = stile.has_stashed() || anchor.is_none();
         let Some(target) = window_by_size(chrome, &stile.sizes, anchor, reference, strict) else {
             return;
@@ -224,34 +202,21 @@ impl Candidate {
             return;
         }
         let Some(out) = windows(deadline) else { return };
-        if self
-            .browser
+        if browser
             .live_dimensions(out.status.code(), &out.stdout)
             .as_ref()
             == Some(chrome)
         {
             if stile.is_stashed(target) {
-                self.desktop
-                    .restore_if_sizes_match(&self.ordinary, target, stile, deadline);
+                desktop.restore_if_sizes_match(origin, target, stile, deadline);
             } else {
-                self.desktop
-                    .focus_if_sizes_match(&self.ordinary, target, stile, deadline);
+                desktop.focus_if_sizes_match(origin, target, stile, deadline);
             }
         }
     }
 }
 
 type Size = (u16, u16);
-
-// Chrome includes its frame. Require near-equal sizes on the same scale, with
-// at most one eighth of the outer dimension accounting for decorations on either axis.
-fn compatible_size(outer: Size, observed: Size) -> bool {
-    [(outer.0, observed.0), (outer.1, observed.1)]
-        .into_iter()
-        .all(|(outer, content)| {
-            outer >= content && u32::from(outer - content) * 8 <= u32::from(outer)
-        })
-}
 
 fn offset(outer: Size, observed: Size) -> (i32, i32) {
     (

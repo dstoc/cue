@@ -326,3 +326,35 @@ fn unusable_receipt_preserves_a_successful_activation() {
         assert!(reply.activated_window_ref.is_none());
     }
 }
+
+#[test]
+fn singleton_tracks_its_lifetime_without_dimensions_or_focus() {
+    let base = json!({"schema_version":1,"warnings":[],"profiles":[{"profile_id":"local",
+        "focus_epoch":"before","windows":[{"window_id":9,"window_ref":"one","focused":false}]}]});
+    let observation =
+        |rows: &Value| chrome::window_observation(Some(0), &serde_json::to_vec(rows).unwrap());
+    let initial = observation(&base).unwrap();
+    assert_eq!(initial.single_window_ref(), Some("one"));
+    assert!(initial.window_dimensions().is_none());
+
+    let mut updated = base.clone();
+    updated["profiles"][0]["focus_epoch"] = json!("after");
+    updated["profiles"][0]["windows"][0]["focused"] = json!(true);
+    updated["profiles"][0]["windows"][0]["width"] = json!(800);
+    updated["profiles"][0]["windows"][0]["height"] = json!(600);
+    let still_live = |rows: &Value| initial.still_live(Some(0), &serde_json::to_vec(rows).unwrap());
+    assert!(still_live(&updated));
+
+    let mut added = updated.clone();
+    added["profiles"][0]["windows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"window_id":10,"window_ref":"decoy","focused":false}));
+    assert!(observation(&added).unwrap().single_window_ref().is_none());
+    assert!(!still_live(&added));
+
+    updated["profiles"][0]["windows"][0]["window_ref"] = json!("reopened");
+    assert!(!still_live(&updated));
+    updated["profiles"][0]["windows"] = json!([]);
+    assert!(!still_live(&updated));
+}

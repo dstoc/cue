@@ -190,9 +190,13 @@ def test(cue, runtime):
         winner.terminate()
         winner.wait(timeout=3)
         eventually("interrupted palette released focus", lambda: not stile("get", "state")["exclusive_layer_focus"])
-        open_palette()
+        relaunched = start(cue)
+        eventually("relaunch after termination acquired focus",
+                   lambda: stile("get", "state")["exclusive_layer_focus"])
         run("wtype", "-k", "Escape")
-        eventually("relaunch after termination closed normally", lambda: not stile("get", "state")["exclusive_layer_focus"])
+        # Wait for the process to release its session claim before the next fixture opens Cue.
+        assert relaunched.wait(timeout=3) == 0
+        assert not stile("get", "state")["exclusive_layer_focus"]
         print("One palette per Wayland socket: F8, alias, concurrent launch, independent session and relaunch passed.",
               flush=True)
 

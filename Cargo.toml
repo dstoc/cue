@@ -1,6 +1,6 @@
 [package]
 name = "cue"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "A keyboard-first command palette for Wayland"
 license = "MIT"

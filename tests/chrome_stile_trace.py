@@ -10,7 +10,7 @@ import time
 
 
 @contextmanager
-def trace_stile(path, upstream, chrome_receipt):
+def trace_stile(path, upstream, chrome_receipt, drop_size_read=None):
     mutations = []
     reads = []
     connections = itertools.count()
@@ -58,6 +58,11 @@ def trace_stile(path, upstream, chrome_receipt):
                         assert row.endswith(b"\n") and len(row) <= 256 * 1024 + 1
                         message = json.loads(row)
                         cmd = message["command"]
+                        if (drop_size_read and message["id"] == 1 and message.get("warp") is False
+                                and cmd == {"op": "get", "what": "windows"} and drop_size_read.is_file()):
+                            # Only the optional observation opens a new no-warp socket with this request.
+                            drop_size_read.unlink()
+                            break
                         if first and cmd.get("op") == "get" and len(reads) < 8:
                             record = {"get": cmd["what"], "request_ms": round(1000 * (time.monotonic() - connected))}
                             pending[message["id"]] = record

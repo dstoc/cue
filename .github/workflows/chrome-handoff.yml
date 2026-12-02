@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: dstoc/chromectl
-          ref: 60c82e6daf439bd186ecdbf74cd579207b27812c
+          ref: 8132930e6c61f6532ef96f1734fdaa349bd792c8
           path: producer
           persist-credentials: false
       - id: browser
@@ -29,7 +29,8 @@ jobs:
         run: |
           rustup toolchain install
           cargo build --locked
-      - name: Prepare a two-output River desktop
+      - id: desktop
+        name: Prepare a two-output River desktop
         run: |
           fixture=$(mktemp -d /tmp/cue-ci-XXXXXX)
           echo "CUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
@@ -76,5 +77,25 @@ jobs:
             "$fixture/cue" producer/target/debug/chromectl "$BROWSER" --shared "$fixture" \
             --desktop-container cue-desktop --specimens producer/fixtures/v1 \
             --recent-sessions producer/scripts/live-sessions.py
+      - name: Verify size-based keyboard delivery on two River outputs
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' }}
+        env:
+          BROWSER: ${{ steps.browser.outputs.chrome-path }}
+        run: |
+          docker exec cue-desktop bash -euc '
+            curl -fLsS --retry 3 -o /tmp/stile-v0.1.2.tar.gz \
+              https://github.com/dstoc/stile/releases/download/v0.1.2/stile-v0.1.2-x86_64-unknown-linux-gnu.tar.gz
+            echo "b4710584e4804272e008397e5b691d2ef0c678de336db5d1832a0da0c3d1d356  /tmp/stile-v0.1.2.tar.gz" | sha256sum -c
+            tar xzf /tmp/stile-v0.1.2.tar.gz -C /usr/local/bin stile
+          '
+          failed=0
+          for scenario in dimensions nonchrome nonchrome-off; do
+            echo "::group::Size-based keyboard delivery ($scenario)"
+            python3 tests/chrome_handoff.py "$CUE_FIXTURE/cue" producer/target/debug/chromectl "$BROWSER" \
+              --shared "$CUE_FIXTURE" --desktop-container cue-desktop --specimens producer/fixtures/v1 \
+              --case "$scenario" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - if: always()
         run: docker rm --force cue-desktop || true

@@ -26,6 +26,34 @@ def wait(label, probe, timeout=20):
     raise AssertionError(f"Timed out waiting for {label}")
 
 
+def wait_for_ordinary_desktop(stile, window, observe):
+    # The disposable browsers can still resize and wake their native hosts after mapping.
+    # Sample only before F8. Cue gets no fixture data or retries.
+    last_revision = since = None
+    def ready():
+        nonlocal last_revision, since
+        before = stile("get", "state")
+        start = time.monotonic()
+        first, second = observe(), observe()
+        elapsed = time.monotonic() - start
+        after = stile("get", "state")
+        if (not first or first != second or elapsed > 0.110
+                or before["instance"] != after["instance"] or before["revision"] != after["revision"]
+                or any(s["locked"] or s["exclusive_layer_focus"] or s["focused_window"] != window
+                       for s in (before, after))):
+            last_revision = None
+            return
+        revision = (after["instance"], after["revision"])
+        if revision != last_revision:
+            last_revision, since = revision, start
+            return
+        if time.monotonic() - since >= 0.3:
+            print(f"Before F8: Stile revision {revision[1]} stable for at least 300 ms; "
+                  f"two stock Chrome reads took {elapsed * 1000:.0f} ms.", flush=True)
+            return second
+    return wait("settled ordinary Stile window and bounded Chrome readings before F8", ready)
+
+
 def synthetic_page(name):
     # Only trusted DOM events update the title. Chrome's tabs API lets the test
     # read the result without a debugger connection or extension changes.
@@ -58,13 +86,13 @@ def write_probe(path, binary, evidence):
     # and exit status. The registered native host still runs the original binary.
     # The startup sampler has a short budget. Forward observation calls directly.
     probe = path.with_name("record-chromectl.py")
-    path.write_text("#!/bin/sh\n"
+    path.write_text("#!/bin/bash\n"
                     'if [ "$1" = windows ]; then\n'
                     f"  if [ -f {shlex.quote(str(evidence / 'focus'))} ]; then phase=after; else phase=before; fi\n"
-                    f'  sample=$(mktemp {shlex.quote(str(evidence))}/window-"$phase".XXXXXX) || exit 1\n'
-                    f'  {shlex.quote(str(binary))} "$@" > "$sample"; status=$?\n'
-                    f'  echo "$sample" >> {shlex.quote(str(evidence / "observations"))}\n'
-                    '  cat "$sample"; exit "$status"\nfi\n'
+                    f'  sample={shlex.quote(str(evidence))}/window-"$phase".$$."$EPOCHREALTIME"\n'
+                    '  : > "$sample" || exit 1\n'
+                    f'  printf "%s\\n" "$sample" >> {shlex.quote(str(evidence / "observations"))} || exit 1\n'
+                    f'  exec {shlex.quote(str(binary))} "$@" > >(tee "$sample")\nfi\n'
                     f'exec python3 {shlex.quote(str(probe))} "$@"\n')
     probe.write_text(f"""#!/usr/bin/env python3
 import json, pathlib, subprocess, sys
@@ -103,6 +131,31 @@ sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
 """)
     path.chmod(0o755)
+
+
+def send_and_observe(run, tabs, token, before):
+    run("wtype", "-d", "20", token)
+    def receiver():
+        rows = tabs()
+        seen = {}
+        for name, row in rows.items():
+            title = before[name]["title"]
+            if row["title"] != title:
+                prefix = title if " / " in title else title + " / "
+                assert row["title"].startswith(prefix), f"Unexpected title change in {name}"
+                suffix = row["title"][len(prefix):]
+                assert suffix and token.startswith(suffix), f"Unexpected keys in {name}"
+                seen[name] = suffix
+        assert len(seen) <= 1, f"Keyboard token reached multiple pages: {list(seen)}"
+        if seen:
+            name, keys = next(iter(seen.items()))
+            if keys == token:
+                return name
+        return None
+    received = wait("one page received the complete trusted DOM token", receiver)
+    assert receiver() == received, "Keyboard receipt changed on the next snapshot"
+    print(f"Trusted DOM token {token} reached {received} only.", flush=True)
+    return received
 
 
 def test(args, root):
@@ -253,13 +306,14 @@ def test(args, root):
         # window oracle separately; Cue gets no mapping from the oracle.
         socket = runtime / "cue-stile.sock"
         mutations, stile_reads = children.enter_context(trace_stile(
-            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus"))
+            socket, runtime / f"stile-{env['WAYLAND_DISPLAY']}" / "stile.sock", evidence / "focus",
+            drop_size_read=evidence / "drop-size-read" if args.case == "dimensions" else None))
         config = root / "stile.toml"
         exit_file = evidence / "cue-exit"
         launch = ["sh", "-c", '"$1"; code=$?; echo "$code" > "$2.new" && mv "$2.new" "$2"; exit "$code"',
                   "cue-fixture", str(cue), str(exit_file)]
         launch = ["env", f"STILE_SOCKET={socket}", *launch]
-        if args.case in ("known", "off"):
+        if args.case in ("known", "off", "nonchrome-off"):
             launch.insert(1, "CUE_CHROME_PAIRING=0")
         config.write_text('version = 1\n[mouse]\nfocus_follows_mouse = false\n[bindings.press]\n'
                           'F8 = { command = { op = "spawn", argv = ' + json.dumps(launch)
@@ -271,6 +325,11 @@ def test(args, root):
         if args.recent_sessions:
             from chrome_recent import exercise
             exercise(args, root, binary, runtime, evidence, exit_file, children, run, stile)
+            return
+        if args.case in ("dimensions", "nonchrome", "nonchrome-off"):
+            from chrome_dimensions import exercise
+            exercise(binary, browser, run, stile, tabs, source_output, target_output, evidence, exit_file, mutations,
+                     editor_start=start if args.case != "dimensions" else None, disabled=args.case == "nonchrome-off")
             return
         # The first window has two pages. Select its initially inactive page.
         names = ["Apricot", "Juniper"]
@@ -337,7 +396,10 @@ def test(args, root):
         if args.preflight:
             return
         starting_claims = set() if args.case == "unconnected" else {ordinary}
-        fixture_view = wait("stock Chrome reports the expected ordinary focus", lambda: observes(starting_claims))
+        if args.case in ("cross", "learned", "mismatch", "expired"):
+            fixture_view = wait_for_ordinary_desktop(stile, origin, lambda: observes(starting_claims))
+        else:
+            fixture_view = wait("stock Chrome reports the expected ordinary focus", lambda: observes(starting_claims))
         target_ref = fixture_view[target_identity]["window_ref"]
         if args.case == "known":
             # The older research control acquired these pairs before Cue opened. Keep them
@@ -374,10 +436,12 @@ def test(args, root):
                   f"including the ordinary target: {target_ref in layer_claims}.", flush=True)
         launch_time = time.monotonic()
         run("wtype", "-k", "F8")
-        wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
-        print(f"F8 to observed exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
-              "(upper bound including input, IPC and polling).", flush=True)
+        # The provider starts after Cue's bounded observation. Poll its local marker so
+        # the fixture does not start additional docker exec processes during that observation.
         wait("Cue loaded the real Chrome snapshot", lambda: (evidence / "list").exists())
+        wait("Cue held exclusive focus", lambda: stile("get", "state")["exclusive_layer_focus"])
+        print(f"F8 to verified live list and exclusive focus: {(time.monotonic() - launch_time) * 1000:.0f} ms "
+              "(includes input, provider completion, IPC and polling).", flush=True)
         print(f"First Cue Stile connection before typing (ms from connection): {stile_reads}", flush=True)
         observations = evidence / "observations"
         def samples(phase=None):
@@ -491,32 +555,8 @@ def test(args, root):
         print(f"Chrome acknowledged the request for window {target['window_id']} in profile "
               f"{target['profile_id']} after activating tab {target['tab_id']}.", flush=True)
 
-        def send_and_observe(token, before):
-            run("wtype", "-d", "20", token)
-            def receiver():
-                rows = tabs()
-                seen = {}
-                for name, row in rows.items():
-                    title = before[name]["title"]
-                    if row["title"] != title:
-                        prefix = title if " / " in title else title + " / "
-                        assert row["title"].startswith(prefix), f"Unexpected title change in {name}"
-                        suffix = row["title"][len(prefix):]
-                        assert suffix and token.startswith(suffix), f"Unexpected keys in {name}"
-                        seen[name] = suffix
-                assert len(seen) <= 1, f"Keyboard token reached multiple pages: {list(seen)}"
-                if seen:
-                    name, keys = next(iter(seen.items()))
-                    if keys == token:
-                        return name
-                return None
-            received = wait("one page received the complete trusted DOM token", receiver)
-            assert receiver() == received, "Keyboard receipt changed on the next snapshot"
-            print(f"Trusted DOM token {token} reached {received} only.", flush=True)
-            return received
-
         # Observe automatic delivery before any further activation, pointer or focus command.
-        received = send_and_observe("k" + secrets.token_hex(4), before)
+        received = send_and_observe(run, tabs, "k" + secrets.token_hex(4), before)
         refs = (evidence / "focus-refs").read_text().splitlines()
         assert [json.loads(ref) for ref in refs] == [target["tab_ref"]], "Unexpected focus invocation"
         if expect_focus:
@@ -535,7 +575,7 @@ def test(args, root):
             live_ref = browser_observation()[target_identity]["window_ref"]
             assert live_ref == target_ref
             stile("--no-warp", "focus", "--window", known[live_ref])
-            assert send_and_observe("g" + secrets.token_hex(4), before) == target["title"]
+            assert send_and_observe(run, tabs, "g" + secrets.token_hex(4), before) == target["title"]
             print("Separate known-target control: Stile's exact window ID redirected the trusted key.", flush=True)
         if args.strict_key_delivery:
             # Diagnostic only. The fixture recorded the Stile ID when it created the window.
@@ -544,7 +584,7 @@ def test(args, root):
                 print(f"Explicit ID diagnostic: Stile window {target_window} on {target_output['name']}.",
                       flush=True)
                 stile("--no-warp", "focus", "--window", target_window)
-                assert send_and_observe("d" + secrets.token_hex(4), before) == target["title"]
+                assert send_and_observe(run, tabs, "d" + secrets.token_hex(4), before) == target["title"]
                 print("Explicit ID diagnostic passed.", flush=True)
             except Exception as diagnostic_error:
                 print(f"Explicit ID diagnostic failed: {diagnostic_error}", flush=True)
@@ -561,7 +601,8 @@ if __name__ == "__main__":
     parser.add_argument("--desktop-container",
                         help="Run River, Stile and Cue here. Bind --shared at the same path.")
     parser.add_argument("--shared", type=Path, default=None)
-    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected"),
+    parser.add_argument("--case", choices=("cross", "mismatch", "known", "learned", "off", "expired", "layer", "unconnected",
+                                          "dimensions", "nonchrome", "nonchrome-off"),
                         default="cross")
     parser.add_argument("--recent-sessions", type=Path,
                         help="Run Cue's restore test with the pinned producer's scripts/live-sessions.py")

@@ -7,8 +7,11 @@ const PARTIAL: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/windows-par
 const RECEIPT: &[u8] = include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt.json");
 const UNKNOWN: &[u8] =
     include_bytes!("fixtures/chromectl-windows-v1/focus-window-receipt-unknown.json");
+// dstoc/chromectl 8132930e6c61f6532ef96f1734fdaa349bd792c8, including an unmeasured window.
+const WITH_DIMENSIONS: &[u8] =
+    include_bytes!("fixtures/chromectl-windows-v1/windows-with-dimensions.json");
 
-fn observed(data: &Value) -> Option<chrome::FocusedWindow> {
+fn observed(data: &Value) -> Option<chrome::WindowObservation> {
     chrome::focused_window(Some(0), &serde_json::to_vec(data).unwrap())
 }
 
@@ -18,15 +21,93 @@ fn changed(path: &str, replacement: Value) -> Value {
     data
 }
 
+fn measured_windows() -> Value {
+    let mut data: Value = serde_json::from_slice(WITH_DIMENSIONS).unwrap();
+    data["profiles"][0]["windows"][0]["width"] = json!(1);
+    data["profiles"][0]["windows"][0]["height"] = json!(65535);
+    data["profiles"][1]["windows"][1]["width"] = json!(970);
+    data["profiles"][1]["windows"][1]["height"] = json!(640);
+    data
+}
+
+#[test]
+fn complete_dimensions_follow_window_lifetimes_across_profiles_and_resizes() {
+    let mut data = measured_windows();
+    let before = observed(&data).unwrap();
+    let background = data["profiles"][0]["windows"][0]["window_ref"]
+        .as_str()
+        .unwrap();
+    let measurements = before.window_dimensions().unwrap();
+    assert_eq!(measurements.len(), 3);
+    // These two normal windows share numeric ID 7 in different profiles.
+    assert_eq!(measurements[background], (1, 65535));
+    let focused = before.focused_ref().unwrap();
+    assert_eq!(measurements[focused], (1280, 720));
+    data["profiles"][1]["windows"][0]["width"] = json!(1440);
+    assert_eq!(observed(&data), Some(before.clone()));
+    data["profiles"][1]["windows"][0]["focused"] = json!(false);
+    let resized = serde_json::to_vec(&data).unwrap();
+    assert!(before.still_live(Some(0), &resized));
+    assert_eq!(
+        before.live_dimensions(Some(0), &resized).unwrap()[focused],
+        (1440, 720)
+    );
+
+    data["profiles"][1]["windows"][0]["window_ref"] = json!("replacement");
+    assert!(
+        before
+            .live_dimensions(Some(0), &serde_json::to_vec(&data).unwrap())
+            .is_none()
+    );
+    assert!(before.live_dimensions(Some(1), &resized).is_none());
+}
+
+#[test]
+fn incomplete_or_invalid_dimensions_preserve_ordinary_focus_and_lifetime_checks() {
+    let original = chrome::focused_window(Some(0), WINDOWS).unwrap();
+    for bytes in [WINDOWS, WITH_DIMENSIONS] {
+        let next = chrome::focused_window(Some(0), bytes).unwrap();
+        assert_eq!(original, next);
+        assert!(next.window_dimensions().is_none());
+        assert!(original.still_live(Some(0), bytes));
+        assert!(original.live_dimensions(Some(0), bytes).is_none());
+    }
+    for field in ["width", "height"] {
+        let mut data = measured_windows();
+        data["profiles"][1]["windows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        for invalid in [
+            None,
+            Some(json!(0)),
+            Some(json!(-1)),
+            Some(json!(65536)),
+            Some(json!(720.5)),
+            Some(json!("720")),
+            Some(json!(true)),
+            Some(Value::Null),
+        ] {
+            if let Some(value) = invalid {
+                data["profiles"][1]["windows"][0][field] = value;
+            }
+            let bytes = serde_json::to_vec(&data).unwrap();
+            let next = chrome::focused_window(Some(0), &bytes).unwrap();
+            assert_eq!(original, next);
+            assert!(next.window_dimensions().is_none());
+            assert!(original.still_live(Some(0), &bytes));
+        }
+    }
+}
+
 #[test]
 fn complete_observations_compare_all_connections_and_ignore_wire_order() {
     assert_eq!(chrome::WINDOWS_ARGS, ["windows", "--json"]);
     let data: Value = serde_json::from_slice(WINDOWS).unwrap();
     let baseline = observed(&data).unwrap();
-    assert_eq!(baseline.profile_id, data["profiles"][1]["profile_id"]);
     assert_eq!(
-        baseline.window_ref,
-        data["profiles"][1]["windows"][0]["window_ref"]
+        baseline.focused_ref(),
+        data["profiles"][1]["windows"][0]["window_ref"].as_str()
     );
     let mut reordered = data.clone();
     reordered["profiles"][1]["windows"]
@@ -46,14 +127,15 @@ fn complete_observations_compare_all_connections_and_ignore_wire_order() {
         changed("/profiles/0/windows/0/window_ref", json!("reopened")),
         changed("/profiles/1/windows/1/window_id", json!(12)),
         changed("/profiles/0/profile_id", json!("reconnected")),
+        changed(
+            "/profiles/1/profile_id",
+            json!("focused connection replaced"),
+        ),
         changed("/profiles/0/windows", json!([])),
         changed("/profiles", json!([data["profiles"][1]])),
     ] {
         let next = observed(&modified).unwrap();
-        assert_eq!(
-            (&baseline.profile_id, &baseline.window_ref),
-            (&next.profile_id, &next.window_ref)
-        );
+        assert_eq!(baseline.focused_ref(), next.focused_ref());
         assert_ne!(baseline, next);
     }
 }
@@ -118,14 +200,46 @@ fn one_or_three_windows_have_no_complement_and_two_require_a_known_source() {
     let mut data: Value = serde_json::from_slice(WINDOWS).unwrap();
     assert!(observed(&data).unwrap().other_window_ref().is_none());
     data["profiles"][0]["windows"] = json!([]);
-    let mut missing_source = observed(&data).unwrap();
-    missing_source.window_ref = "absent".into();
-    assert!(missing_source.other_window_ref().is_none());
-    let mut wrong_connection = observed(&data).unwrap();
-    wrong_connection.profile_id = "reconnected".into();
-    assert!(wrong_connection.other_window_ref().is_none());
+    data["profiles"][1]["windows"][0]["focused"] = json!(false);
+    let unfocused =
+        chrome::window_observation(Some(0), &serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(unfocused.other_window_ref().is_none());
+    data["profiles"][1]["windows"][0]["focused"] = json!(true);
     data["profiles"][1]["windows"].as_array_mut().unwrap().pop();
     assert!(observed(&data).unwrap().other_window_ref().is_none());
+}
+
+#[test]
+fn zero_focus_claims_preserve_the_roster_but_warnings_and_conflicts_reject_it() {
+    let mut data = measured_windows();
+    data["profiles"][1]["windows"][0]["focused"] = json!(false);
+    let read =
+        |value: &Value| chrome::window_observation(Some(0), &serde_json::to_vec(value).unwrap());
+    let first = read(&data).unwrap();
+    assert!(first.focused_ref().is_none());
+    assert!(first.other_window_ref().is_none());
+    assert!(observed(&data).is_none());
+    assert_eq!(first.window_dimensions().unwrap().len(), 3);
+    data["profiles"].as_array_mut().unwrap().reverse();
+    assert_eq!(first, read(&data).unwrap());
+    data["profiles"][0]["focus_epoch"] = json!("later interval");
+    assert_ne!(first, read(&data).unwrap());
+    data["profiles"][1]["windows"][0]["focused"] = json!(true);
+    let after = serde_json::to_vec(&data).unwrap();
+    assert!(first.still_live(Some(0), &after));
+    assert_eq!(
+        first.live_dimensions(Some(0), &after).as_ref(),
+        first.window_dimensions()
+    );
+    data["profiles"][0]["windows"][0]["focused"] = json!(true);
+    assert!(read(&data).is_none());
+    assert!(
+        first
+            .live_dimensions(Some(0), &serde_json::to_vec(&data).unwrap())
+            .is_none()
+    );
+    assert!(chrome::window_observation(Some(0), PARTIAL).is_none());
+    assert!(chrome::window_observation(Some(1), WINDOWS).is_none());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use cue::{
     adapters::chrome,
     command::capture,
-    stile::pairing::{Desktop, Ordinary, VisibleChrome, WindowSizes},
+    stile::pairing::{ChromeSizes, Desktop, Ordinary, WindowSizes},
 };
 use std::{
     ffi::OsStr,
@@ -19,7 +19,7 @@ pub struct Candidate {
     ordinary: Ordinary,
     browser: chrome::WindowObservation,
     other: Option<Ordinary>,
-    visible_sizes: Option<VisibleChrome>,
+    desktop_sizes: Option<ChromeSizes>,
     expires: Instant,
 }
 
@@ -49,12 +49,12 @@ impl Candidate {
         let deadline = start + OBSERVATION_BUDGET;
         let mut desktop = Desktop::connect()?;
         let ordinary = desktop.ordinary(deadline)?;
-        // Starting in another application requires a complete visible Chrome inventory.
+        // Starting in another application requires a complete Chrome inventory.
         // Skip the browser calls when Stile has fewer than two eligible Chrome windows.
         let outside_sizes = if ordinary.is_chrome() {
             None
         } else {
-            Some(desktop.visible_chrome_sizes(&ordinary, deadline)?)
+            Some(desktop.chrome_sizes(&ordinary, deadline)?)
         };
         let browser = browser_windows(deadline)?;
         if ordinary.is_chrome() != browser.focused_ref().is_some() {
@@ -75,23 +75,36 @@ impl Candidate {
         let stable_sizes = browser
             .window_dimensions()
             .filter(|sizes| Some(*sizes) == later.window_dimensions());
-        let visible_sizes = if let Some(outside) = outside_sizes {
-            if outside.sizes.len() != stable_sizes?.len() {
+        let desktop_sizes = if let Some(outside) = outside_sizes {
+            if outside.sizes.len() != stable_sizes?.len()
+                || (outside.has_stashed()
+                    && desktop.chrome_sizes(&ordinary, deadline).as_ref() != Some(&outside))
+            {
                 return None;
             }
             Some(outside)
         } else {
             // Isolate optional I/O so a timeout cannot spoil the ordinary pair's socket.
             stable_sizes
-                .filter(|sizes| sizes.len() >= 3)
-                .and_then(|_| Desktop::connect()?.visible_chrome_sizes(&ordinary, deadline))
+                .filter(|sizes| sizes.len() >= 2 && other.is_none())
+                .and_then(|sizes| {
+                    let mut reader = Desktop::connect()?;
+                    let observed = reader.chrome_sizes(&ordinary, deadline)?;
+                    if observed.sizes.len() != sizes.len()
+                        || (observed.has_stashed()
+                            && reader.chrome_sizes(&ordinary, deadline).as_ref() != Some(&observed))
+                    {
+                        return None;
+                    }
+                    Some(observed)
+                })
         };
         Some(Self {
             desktop,
             ordinary,
             browser,
             other,
-            visible_sizes,
+            desktop_sizes,
             expires: start + MAX_AGE,
         })
     }
@@ -108,8 +121,11 @@ impl Candidate {
         let deadline = self.expires.min(Instant::now() + OBSERVATION_BUDGET);
         let (target, anchor) = if Some(reference) == self.browser.focused_ref() {
             (&self.ordinary, None)
-        } else if Some(reference) == self.browser.other_window_ref() {
-            let Some(target) = &self.other else { return };
+        } else if let Some(target) = self
+            .other
+            .as_ref()
+            .filter(|_| Some(reference) == self.browser.other_window_ref())
+        {
             (target, Some(&self.ordinary))
         } else {
             self.handoff_by_size(reference, deadline);
@@ -123,7 +139,7 @@ impl Candidate {
     }
 
     fn handoff_by_size(&mut self, reference: &str, deadline: Instant) {
-        let (Some(chrome), Some(stile)) = (self.browser.window_dimensions(), &self.visible_sizes)
+        let (Some(chrome), Some(stile)) = (self.browser.window_dimensions(), &self.desktop_sizes)
         else {
             return;
         };
@@ -131,9 +147,13 @@ impl Candidate {
             .browser
             .focused_ref()
             .map(|r| (r, self.ordinary.id.as_str()));
-        let Some(target) = window_by_size(chrome, &stile.sizes, anchor, reference) else {
+        let strict = stile.has_stashed() || anchor.is_none();
+        let Some(target) = window_by_size(chrome, &stile.sizes, anchor, reference, strict) else {
             return;
         };
+        if stile.has_stashed() && !stile.is_stashed(target) {
+            return;
+        }
         let Some(out) = windows(deadline) else { return };
         if self
             .browser
@@ -141,8 +161,13 @@ impl Candidate {
             .as_ref()
             == Some(chrome)
         {
-            self.desktop
-                .focus_if_sizes_match(&self.ordinary, target, stile, deadline);
+            if stile.is_stashed(target) {
+                self.desktop
+                    .restore_if_sizes_match(&self.ordinary, target, stile, deadline);
+            } else {
+                self.desktop
+                    .focus_if_sizes_match(&self.ordinary, target, stile, deadline);
+            }
         }
     }
 }
@@ -166,6 +191,7 @@ fn window_by_size<'a>(
     stile: &'a WindowSizes,
     anchor: Option<(&str, &str)>,
     reference: &str,
+    require_unique_inventory: bool,
 ) -> Option<&'a str> {
     if chrome.len() < 2 || chrome.len() != stile.len() {
         return None;
@@ -185,17 +211,17 @@ fn window_by_size<'a>(
     {
         return None;
     }
-    if let Some((browser_origin, desktop_origin)) = anchor {
-        if reference == browser_origin
+    if let Some((browser_origin, desktop_origin)) = anchor
+        && (reference == browser_origin
             || frame.0 < 0
             || frame.1 < 0
-            || offset(*chrome.get(browser_origin)?, *stile.get(desktop_origin)?) != frame
-        {
-            return None;
-        }
-    } else {
-        // Without a known pair every assignment must be clear, including the unselected
-        // windows. Only windows close in sorted width can compete with the current one.
+            || offset(*chrome.get(browser_origin)?, *stile.get(desktop_origin)?) != frame)
+    {
+        return None;
+    }
+    if require_unique_inventory {
+        // Require clear separation for every assignment, including unselected windows.
+        // Only windows close in sorted width can compete with the current one.
         for (i, &(width, height)) in observed.iter().enumerate() {
             if observed[i + 1..]
                 .iter()
@@ -210,7 +236,7 @@ fn window_by_size<'a>(
     let (id, &target) = stile
         .iter()
         .find(|(_, size)| offset(wanted, **size) == frame)?;
-    if anchor.is_some()
+    if !require_unique_inventory
         && stile
             .iter()
             .any(|(other, &(w, h))| other != id && !apart(w, target.0) && !apart(h, target.1))

@@ -67,7 +67,7 @@ def trace_stile(path, upstream, chrome_receipt, drop_size_read=None):
                             record = {"get": cmd["what"], "request_ms": round(1000 * (time.monotonic() - connected))}
                             pending[message["id"]] = record
                             reads.append(record)
-                        if cmd.get("op") == "focus_window":
+                        if cmd.get("op") in ("focus_window", "restore_float"):
                             mutations.append((cmd, message.get("warp"), chrome_receipt.is_file()))
                         real.sendall(row)
                 finally:
